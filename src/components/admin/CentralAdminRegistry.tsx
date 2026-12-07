@@ -44,6 +44,7 @@ import type {
   Stage,
 } from '../../types';
 import { storage } from '../../lib/storage';
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 import { formatUgx } from '../../lib/i18n';
 import {
   AdminAccountFormModal,
@@ -156,12 +157,12 @@ export const CentralAdminRegistry: React.FC<CentralAdminRegistryProps> = ({
   );
 
   const adminHeaders = useCallback(
-    (): Record<string, string> => ({
-      'Content-Type': 'application/json',
-      'x-admin-id': activeAdminId || 'admin-founder-mukisa',
-      'x-admin-role': activeAdmin?.role || 'super_admin',
-      'x-actor-name': activeAdmin?.fullName || 'Brian Mukisa (Super Admin)',
-    }),
+    (): Record<string, string> =>
+      getSuperAdminAuthHeaders({
+        'x-admin-id': activeAdminId || 'admin-founder-mukisa',
+        'x-admin-role': activeAdmin?.role || 'super_admin',
+        'x-actor-name': activeAdmin?.fullName || 'Brian Mukisa (Super Admin)',
+      }),
     [activeAdminId, activeAdmin]
   );
 

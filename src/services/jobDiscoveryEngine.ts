@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { GoogleGenAI } from '@google/genai';
 import {
   computeDiscoveryCounts,
   getDiscoveredJobById,
@@ -514,6 +513,7 @@ async function optionalGeminiEnrich(
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
 
   try {
+    const { GoogleGenAI } = await import('@google/genai');
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {

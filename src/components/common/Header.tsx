@@ -16,6 +16,7 @@ import { translations, Language } from '../../lib/i18n';
 
 interface HeaderProps {
   currentRole: UserRole;
+  isSuperAdminAuthed?: boolean;
   onRoleChange: (role: UserRole) => void;
   lang: Language;
   onLangToggle: () => void;
@@ -38,6 +39,7 @@ interface HeaderProps {
 
 export const Header: React.FC<HeaderProps> = ({
   currentRole,
+  isSuperAdminAuthed = false,
   onRoleChange,
   lang,
   onLangToggle,
@@ -64,6 +66,8 @@ export const Header: React.FC<HeaderProps> = ({
     ? new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'initial cache';
 
+  const showAdminNav = currentRole === 'super_admin' && isSuperAdminAuthed;
+
   const navLinks = [
     { id: 'landing', label: 'Home' },
     { id: 'rider', label: 'Rider Hub' },
@@ -71,7 +75,12 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'swaps', label: 'E-Boda Swaps' },
     { id: 'repairs', label: 'Garages & Spares' },
     { id: 'passenger', label: 'Book Ride' },
-    ...(currentRole === 'super_admin' ? [{ id: 'admin', label: 'Admin Portal' }] : []),
+    ...(showAdminNav
+      ? [
+          { id: 'control_center', label: 'Admin Control Center' },
+          { id: 'admin', label: 'Admin Portal' },
+        ]
+      : []),
   ];
 
   return (
@@ -218,7 +227,7 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Role Switcher Menu */}
           <div className="relative group">
             <select
-              value={currentRole}
+              value={showAdminNav ? currentRole : currentRole === 'super_admin' ? 'rider' : currentRole}
               onChange={(e) => onRoleChange(e.target.value as UserRole)}
               aria-label="Switch user role"
               className="min-h-[40px] appearance-none bg-slate-800 text-slate-100 text-[11px] sm:text-xs font-medium pl-2 pr-5 sm:pr-6 py-1.5 rounded-lg border border-slate-700 hover:border-slate-600 focus:outline-none focus:ring-1 focus:ring-amber-400 cursor-pointer max-w-[88px] sm:max-w-[165px] truncate"

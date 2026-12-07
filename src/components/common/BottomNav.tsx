@@ -2,9 +2,9 @@ import React from 'react';
 import {
   Bike,
   MapPin,
-  Building2,
   Wrench,
   Shield,
+  ShieldAlert,
   Briefcase,
   Zap,
   Wallet,
@@ -17,6 +17,7 @@ interface BottomNavProps {
   activeTab: string;
   onTabChange: (tab: string) => void;
   currentRole: UserRole;
+  isSuperAdminAuthed?: boolean;
   lang: Language;
 }
 
@@ -24,18 +25,19 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   activeTab,
   onTabChange,
   currentRole,
+  isSuperAdminAuthed = false,
   lang,
 }) => {
   const t = translations[lang];
 
   // Dynamic contextual tabs based on active role
   const getTabs = () => {
-    if (currentRole === 'super_admin') {
+    if (currentRole === 'super_admin' && isSuperAdminAuthed) {
       return [
+        { id: 'control_center', label: 'Control Center', icon: ShieldAlert },
         { id: 'admin', label: 'Admin', icon: Shield },
         { id: 'jobs', label: 'Jobs', icon: Briefcase },
         { id: 'swaps', label: 'EV Swaps', icon: Zap },
-        { id: 'repairs', label: 'Garages', icon: Wrench },
         { id: 'rider', label: 'Riders', icon: Bike },
       ];
     }

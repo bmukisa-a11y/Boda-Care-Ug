@@ -22,13 +22,7 @@ import type {
   IntegrationsDashboardPayload,
 } from '../../types';
 import { storage } from '../../lib/storage';
-
-const ADMIN_HEADERS = {
-  'Content-Type': 'application/json',
-  'x-admin-id': 'admin-founder-mukisa',
-  'x-admin-role': 'super_admin',
-  'x-actor-name': 'Brian Mukisa (Super Admin)',
-};
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 
 export const AdminIntegrationsHub: React.FC = () => {
   const [payload, setPayload] = useState<IntegrationsDashboardPayload | null>(null);
@@ -48,7 +42,7 @@ export const AdminIntegrationsHub: React.FC = () => {
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/integrations/dashboard', { headers: ADMIN_HEADERS });
+      const resp = await fetch('/api/integrations/dashboard', { headers: getSuperAdminAuthHeaders() });
       const contentType = resp.headers.get('content-type') || '';
       if (!resp.ok || !contentType.includes('application/json')) {
         throw new Error('Backend server API unreachable');
@@ -72,7 +66,7 @@ export const AdminIntegrationsHub: React.FC = () => {
     try {
       const resp = await fetch(`/api/integrations/${service.id}`, {
         method: 'PATCH',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ enabled: !service.enabled }),
       });
       const contentType = resp.headers.get('content-type') || '';

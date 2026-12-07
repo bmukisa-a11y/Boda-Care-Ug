@@ -80,3 +80,19 @@ export function subscribeSuperAdminSession(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
+
+export function getSuperAdminAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getSuperAdminToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-admin-id': sessionState.admin?.id || 'admin-founder-mukisa',
+    'x-admin-role': sessionState.admin?.role || 'super_admin',
+    'x-actor-name': sessionState.admin?.fullName || 'Brian Mukisa (Super Admin)',
+    ...(extra || {}),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+

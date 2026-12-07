@@ -36,16 +36,11 @@ import type {
   JobAlertDispatchMode,
 } from '../../types';
 import { storage } from '../../lib/storage';
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 
 interface AdminDailyDiscoveredJobsProps {
   onJobPublished?: (job: BodaJob) => void;
 }
-
-const ADMIN_HEADERS = {
-  'Content-Type': 'application/json',
-  'x-admin-id': 'admin-founder-mukisa',
-  'x-admin-role': 'super_admin',
-};
 
 type SubTab = 'queue' | 'employers' | 'sources' | 'automation';
 type QueueBucket = DiscoveredJobStatus | 'all';
@@ -136,7 +131,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
   const fetchDashboard = async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/discovery/dashboard', { headers: ADMIN_HEADERS });
+      const resp = await fetch('/api/discovery/dashboard', { headers: getSuperAdminAuthHeaders() });
       if (!resp.ok) throw new Error('Unable to load Daily Job Discovery dashboard.');
       const data = (await resp.json()) as DiscoveryDashboardPayload;
       setDashboard(data);
@@ -157,7 +152,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch('/api/discovery/scan', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ trigger, sourceIds }),
       });
       const json = (await resp.json()) as {
@@ -191,7 +186,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(editingJob.id)}`, {
         method: 'PUT',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify(editingJob),
       });
       const json = (await resp.json()) as { error?: string; dashboard?: DiscoveryDashboardPayload };
@@ -212,7 +207,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(approvingJob.id)}/approve-publish`, {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({
           dispatchMode: approveDispatchMode,
           matchCriteria: {
@@ -257,7 +252,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(infoJob.id)}/request-info`, {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ note: infoNote, channel: infoChannel }),
       });
       const json = (await resp.json()) as { error?: string; dashboard?: DiscoveryDashboardPayload };
@@ -280,7 +275,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(rejectJob.id)}/reject`, {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ reason: rejectReason }),
       });
       const json = (await resp.json()) as { error?: string; dashboard?: DiscoveryDashboardPayload };
@@ -303,7 +298,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(suspiciousJob.id)}/mark-suspicious`, {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ reason: suspiciousReason }),
       });
       const json = (await resp.json()) as { error?: string; dashboard?: DiscoveryDashboardPayload };
@@ -324,7 +319,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/jobs/${encodeURIComponent(job.id)}`, {
         method: 'DELETE',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       });
       const json = (await resp.json()) as { error?: string; dashboard?: DiscoveryDashboardPayload };
       if (!resp.ok) throw new Error(json.error || 'Delete failed.');
@@ -344,7 +339,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch('/api/discovery/ingest', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({
           items: [
             {
@@ -390,7 +385,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch('/api/discovery/sources', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({
           name: newSrcName.trim(),
           category: newSrcCategory,
@@ -420,7 +415,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/sources/${encodeURIComponent(src.id)}`, {
         method: 'PUT',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({ active: !src.active }),
       });
       if (!resp.ok) throw new Error('Failed to toggle source.');
@@ -434,7 +429,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch(`/api/discovery/sources/${encodeURIComponent(src.id)}/test`, {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       });
       const json = (await resp.json()) as {
         status: string;
@@ -462,7 +457,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       await fetch(`/api/discovery/sources/${encodeURIComponent(src.id)}`, {
         method: 'DELETE',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       });
       await fetchDashboard();
       showToastMsg('success', `Removed source "${src.name}".`);
@@ -478,7 +473,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch('/api/discovery/schedule', {
         method: 'PUT',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify(scheduleDraft),
       });
       const json = (await resp.json()) as { schedule?: DiscoveryScheduleConfig; error?: string };
@@ -502,7 +497,7 @@ export const AdminDailyDiscoveredJobs: React.FC<AdminDailyDiscoveredJobsProps> =
     try {
       const resp = await fetch('/api/discovery/employers/contact', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({
           employerName: inspectEmployer.employerName,
           phone: empPhone.trim() || undefined,

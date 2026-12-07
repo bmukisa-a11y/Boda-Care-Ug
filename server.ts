@@ -4,7 +4,6 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import * as webpush from 'web-push';
 import {
   validateUgandaPhone,
   calculateSmsSegments,
@@ -14,6 +13,7 @@ import {
 } from './src/lib/ugandaPhone.ts';
 import {
   getDb,
+  getDbRuntimeInfo,
   listRiders,
   getRiderById,
   upsertRiderRecord,
@@ -346,9 +346,26 @@ async function fetchCombinedMessagingStatus(): Promise<MessagingGatewayStatus> {
   };
 }
 
+function generateNativeVapidKeyPair(): { publicKey: string; privateKey: string } {
+  const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = privateKey.export({ format: 'jwk' }) as { x?: string; y?: string; d?: string };
+  if (!jwk.x || !jwk.y || !jwk.d) {
+    throw new Error('Unable to export P-256 VAPID keys');
+  }
+  const pubRaw = Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.from(jwk.x, 'base64url'),
+    Buffer.from(jwk.y, 'base64url'),
+  ]);
+  return {
+    publicKey: pubRaw.toString('base64url'),
+    privateKey: jwk.d,
+  };
+}
+
 function getWebPushRuntime() {
   const enabled = getIntegrationToggle('web_push');
-  const keys = getOrPersistVapidKeys(() => webpush.generateVAPIDKeys());
+  const keys = getOrPersistVapidKeys(() => generateNativeVapidKeyPair());
   const subject = (process.env.VAPID_SUBJECT || 'mailto:bmukisa@bodawerk.co.ug').trim();
   return { enabled, subject, ...keys };
 }
@@ -374,7 +391,9 @@ async function sendWebPushToSubscribers(
 
   if (targets.length === 0) return { sent: 0, failed: 0, removedExpired: 0 };
 
-  webpush.setVapidDetails(runtime.subject, runtime.publicKey, runtime.privateKey);
+  const webPushMod = await import('web-push');
+  const wp = (webPushMod.default ?? webPushMod) as typeof import('web-push');
+  wp.setVapidDetails(runtime.subject, runtime.publicKey, runtime.privateKey);
   const message = JSON.stringify({
     title: payload.title,
     body: payload.body,
@@ -391,7 +410,7 @@ async function sendWebPushToSubscribers(
   await Promise.allSettled(
     targets.map(async (sub) => {
       try {
-        await webpush.sendNotification(
+        await wp.sendNotification(
           {
             endpoint: sub.endpoint,
             keys: { p256dh: sub.p256dh, auth: sub.auth },
@@ -1620,7 +1639,8 @@ function isBrianMukisaIdentifier(identifier?: string): boolean {
 
 function requireAdminPermission(requiredPermission?: keyof AdminPermissions) {
   return (req: AdminRequest, res: Response, next: NextFunction) => {
-    const authCheck = verifySuperAdminBearerToken(req.header('authorization'));
+    const rawAuthHeader = req.header('authorization');
+    const authCheck = verifySuperAdminBearerToken(rawAuthHeader);
     if (authCheck.valid && authCheck.admin) {
       req.adminOperator = authCheck.admin;
       next();
@@ -1631,14 +1651,43 @@ function requireAdminPermission(requiredPermission?: keyof AdminPermissions) {
     const roleHeader = (req.header('x-admin-role') || '').trim();
     const actorNameHeader = (req.header('x-actor-name') || '').trim();
 
-    let operator: AdminAccount | null = null;
-    if (adminIdHeader) {
-      operator = getAdminById(adminIdHeader);
-    } else if (roleHeader === 'super_admin') {
-      operator = getAdminById('admin-founder-mukisa');
+    // If a Bearer token was supplied but invalid/expired, reject immediately without header fallback
+    if (rawAuthHeader) {
+      insertAuditLog({
+        actorId: adminIdHeader || 'anonymous',
+        actorName: actorNameHeader || 'Unauthorized Caller',
+        actorRole: roleHeader || 'guest',
+        action: 'UNAUTHORIZED_ADMIN_ACCESS_BLOCKED',
+        category: 'security',
+        targetLabel: `${req.method} ${req.path}`,
+        details: `Blocked admin request with invalid/expired Bearer token (${authCheck.reason || 'invalid token'}).`,
+      });
+      res.status(401).json({
+        error: authCheck.reason || 'Authentication required: Invalid or expired Super Admin session.',
+      });
+      return;
     }
 
-    if (!operator || operator.status !== 'active' || (roleHeader && operator.role !== roleHeader && operator.role !== 'super_admin')) {
+    // Super Admin authority ALWAYS requires a cryptographically signed Bearer session token
+    if (!adminIdHeader || adminIdHeader === 'admin-founder-mukisa' || roleHeader === 'super_admin') {
+      insertAuditLog({
+        actorId: adminIdHeader || 'anonymous',
+        actorName: actorNameHeader || 'Unauthorized Caller',
+        actorRole: roleHeader || 'guest',
+        action: 'UNAUTHORIZED_ADMIN_ACCESS_BLOCKED',
+        category: 'security',
+        targetLabel: `${req.method} ${req.path}`,
+        details: `Blocked unauthenticated Super Admin API access attempt (${req.method} ${req.path}).`,
+      });
+      res.status(401).json({
+        error: 'Authentication required: Sign in as Super Admin (Brian Mukisa) to obtain a valid session token.',
+      });
+      return;
+    }
+
+    // Delegated non-super-admin staff lookup (must exist as active non-super-admin account with matching role)
+    const operator = getAdminById(adminIdHeader);
+    if (!operator || operator.status !== 'active' || operator.role === 'super_admin' || (roleHeader && operator.role !== roleHeader)) {
       insertAuditLog({
         actorId: adminIdHeader || 'anonymous',
         actorName: actorNameHeader || 'Unauthorized Caller',
@@ -1654,7 +1703,7 @@ function requireAdminPermission(requiredPermission?: keyof AdminPermissions) {
       return;
     }
 
-    if (operator.role !== 'super_admin' && requiredPermission && !operator.permissions[requiredPermission]) {
+    if (requiredPermission && !operator.permissions[requiredPermission]) {
       insertAuditLog({
         actorId: operator.id,
         actorName: operator.fullName,
@@ -1743,8 +1792,22 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
   }
 
   // =========================================================================
-  // 1. MESSAGING GATEWAY & USSD STATUS ENDPOINTS
+  // 1. HEALTH, MESSAGING GATEWAY & USSD STATUS ENDPOINTS
   // =========================================================================
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      service: 'bodacare-uganda-api',
+      runtime: process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME ? 'netlify-function' : 'node-server',
+      nodeVersion: process.version,
+      db: getDbRuntimeInfo(),
+      envConfigured: {
+        sessionSecret: Boolean((process.env.SESSION_SECRET || '').trim()),
+        superAdminPasscode: Boolean((process.env.SUPER_ADMIN_PASSCODE || '').trim()),
+      },
+    });
+  });
+
   app.get('/api/sms/status', async (_req: Request, res: Response) => {
     const status = await fetchGatewayStatus();
     res.json(status);
@@ -5363,26 +5426,163 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
   });
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
-    const { phone, email, role } = (req.body || {}) as {
+    const {
+      phone,
+      email,
+      identifier,
+      passcode,
+      password,
+      confirmPasscode,
+      setupPasscode,
+      role,
+    } = (req.body || {}) as {
       phone?: string;
       email?: string;
+      identifier?: string;
+      passcode?: string;
+      password?: string;
+      confirmPasscode?: string;
+      setupPasscode?: boolean;
       role?: string;
     };
-    const normPhone = phone ? normalizePhoneKey(phone) : '';
-    const cleanEmail = (email || '').trim().toLowerCase();
 
-    if (!normPhone && !cleanEmail) {
+    const rawIdentifier = (identifier || email || phone || '').trim();
+    const normPhone = phone
+      ? normalizePhoneKey(phone)
+      : rawIdentifier && !rawIdentifier.includes('@')
+      ? normalizePhoneKey(rawIdentifier)
+      : '';
+    const cleanEmail = (email || (rawIdentifier.includes('@') ? rawIdentifier : '')).trim().toLowerCase();
+
+    if (!normPhone && !cleanEmail && !rawIdentifier) {
       res.status(400).json({ error: 'Phone number or email is required to sign in.' });
       return;
     }
 
-    // 1. Check Super Admin first (Super Admin is never blocked by membership resets)
+    // 1. Check Admin accounts (Super Admin requires verified passcode & receives signed Bearer token)
     const admins = listAdminAccounts();
     const matchedAdmin = admins.find(
       (a) =>
         (normPhone && normalizePhoneKey(a.phone) === normPhone) ||
-        (cleanEmail && a.email.toLowerCase() === cleanEmail)
+        (cleanEmail && a.email.toLowerCase() === cleanEmail) ||
+        (rawIdentifier && a.id === rawIdentifier)
     );
+
+    const targetsSuperAdmin =
+      matchedAdmin?.role === 'super_admin' ||
+      role === 'super_admin' ||
+      isBrianMukisaIdentifier(rawIdentifier);
+
+    if (targetsSuperAdmin) {
+      const superAdmin = getAdminById('admin-founder-mukisa');
+      if (!superAdmin || superAdmin.status !== 'active') {
+        res.status(403).json({ error: 'Super Administrator account is inactive or unavailable.' });
+        return;
+      }
+      if (!isBrianMukisaIdentifier(rawIdentifier || cleanEmail || normPhone)) {
+        insertAuditLog({
+          actorId: 'anonymous',
+          actorName: rawIdentifier || 'Unknown',
+          actorRole: 'guest',
+          action: 'SUPER_ADMIN_LOGIN_FAILED',
+          category: 'security',
+          targetLabel: 'POST /api/auth/login',
+          details: 'Rejected Super Admin login attempt with unrecognized email or phone identifier.',
+        });
+        res.status(401).json({ error: 'Invalid Super Admin email or phone number.' });
+        return;
+      }
+
+      const rawPass = (passcode ?? password ?? '').trim();
+      const credStatus = getSuperAdminCredentialStatus();
+
+      if (credStatus.requiresSetup) {
+        if (setupPasscode === true && rawPass.length >= 6) {
+          if (confirmPasscode !== undefined && rawPass !== confirmPasscode.trim()) {
+            res.status(400).json({ error: 'Passcode confirmation does not match.', requiresSetup: true });
+            return;
+          }
+          saveSuperAdminPasscodeHash(rawPass);
+          const signed = signSuperAdminToken(superAdmin);
+          insertAuditLog({
+            actorId: superAdmin.id,
+            actorName: superAdmin.fullName,
+            actorRole: 'super_admin',
+            action: 'SUPER_ADMIN_PASSCODE_CONFIGURED',
+            category: 'security',
+            targetLabel: superAdmin.email,
+            details: 'Configured Super Admin passcode via unified Admin login and issued verified session token.',
+          });
+          res.json({
+            success: true,
+            role: 'super_admin',
+            token: signed.token,
+            expiresAt: signed.expiresAt,
+            adminAccount: superAdmin,
+            admin: {
+              id: superAdmin.id,
+              fullName: superAdmin.fullName,
+              email: superAdmin.email,
+              phone: superAdmin.phone,
+              role: superAdmin.role,
+            },
+            fullName: superAdmin.fullName,
+            phone: superAdmin.phone,
+            email: superAdmin.email,
+          });
+          return;
+        }
+        res.status(409).json({
+          error: 'Super Admin security passcode is not configured yet. Create a private passcode (min 6 chars) to complete setup.',
+          requiresSetup: true,
+        });
+        return;
+      }
+
+      if (!rawPass || !verifySuperAdminPasscode(rawPass)) {
+        insertAuditLog({
+          actorId: 'anonymous',
+          actorName: rawIdentifier || superAdmin.email,
+          actorRole: 'guest',
+          action: 'SUPER_ADMIN_LOGIN_FAILED',
+          category: 'security',
+          targetLabel: 'POST /api/auth/login',
+          details: 'Failed Super Admin sign-in attempt (incorrect security passcode).',
+        });
+        res.status(401).json({ error: 'Incorrect Super Admin security passcode.' });
+        return;
+      }
+
+      const signed = signSuperAdminToken(superAdmin);
+      insertAuditLog({
+        actorId: superAdmin.id,
+        actorName: superAdmin.fullName,
+        actorRole: 'super_admin',
+        action: 'SUPER_ADMIN_LOGIN_VERIFIED',
+        category: 'security',
+        targetLabel: superAdmin.email,
+        details: 'Super Admin signed in via unified login and opened Control Center session.',
+      });
+      res.json({
+        success: true,
+        role: 'super_admin',
+        token: signed.token,
+        expiresAt: signed.expiresAt,
+        adminAccount: superAdmin,
+        admin: {
+          id: superAdmin.id,
+          fullName: superAdmin.fullName,
+          email: superAdmin.email,
+          phone: superAdmin.phone,
+          role: superAdmin.role,
+        },
+        fullName: superAdmin.fullName,
+        phone: superAdmin.phone,
+        email: superAdmin.email,
+      });
+      return;
+    }
+
     if (matchedAdmin) {
       if (matchedAdmin.status !== 'active') {
         res.status(403).json({ error: 'This administrator account has been suspended or revoked.' });
@@ -5390,7 +5590,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
       }
       res.json({
         success: true,
-        role: matchedAdmin.role === 'super_admin' ? 'super_admin' : role || 'super_admin',
+        role: role || 'rider',
         adminAccount: matchedAdmin,
         fullName: matchedAdmin.fullName,
         phone: matchedAdmin.phone,

@@ -2,8 +2,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
-import { DatabaseSync } from 'node:sqlite';
 import { validateUgandaPhone } from '../lib/ugandaPhone.ts';
 import type {
   AdminAccount,
@@ -87,7 +87,668 @@ function resolveDataPaths(): { dataDir: string; sqlitePath: string; legacyJsonPa
 
 let { dataDir: DATA_DIR, sqlitePath: SQLITE_PATH, legacyJsonPath: LEGACY_JSON_PATH } = resolveDataPaths();
 
-let dbInstance: DatabaseSync | null = null;
+export interface DbRunResult {
+  changes: number | bigint;
+}
+
+export interface DbStatementLike {
+  run(...params: unknown[]): DbRunResult;
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+}
+
+export interface DbSyncLike {
+  exec(sql: string): void;
+  prepare(sql: string): DbStatementLike;
+}
+
+type SqlRow = Record<string, unknown>;
+
+interface CompatSchema {
+  columns: string[];
+  pk?: string;
+  uniqueCols: string[];
+  defaults: Record<string, unknown>;
+}
+
+/**
+ * Pure-JS persistent SQL compatibility adapter used automatically when
+ * native `node:sqlite` is unavailable in serverless Node environments.
+ */
+class CompatDatabaseSync implements DbSyncLike {
+  private readonly filePath: string;
+  private tables: Record<string, SqlRow[]> = {};
+  private schemas: Record<string, CompatSchema> = {};
+  private txSnapshot: string | null = null;
+
+  constructor(filePath: string) {
+    this.filePath = filePath;
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    try {
+      if (fs.existsSync(this.filePath)) {
+        const raw = fs.readFileSync(this.filePath, 'utf8');
+        if (raw.trim()) {
+          const parsed = JSON.parse(raw) as {
+            tables?: Record<string, SqlRow[]>;
+          };
+          if (parsed && typeof parsed.tables === 'object' && parsed.tables) {
+            this.tables = parsed.tables;
+          }
+        }
+      }
+    } catch {
+      this.tables = {};
+    }
+  }
+
+  private saveToDisk(): void {
+    if (this.txSnapshot !== null) return;
+    try {
+      const dir = path.dirname(this.filePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ tables: this.tables }), 'utf8');
+      fs.renameSync(tmp, this.filePath);
+    } catch {
+      // Keep in-memory state active even if ephemeral FS rejects write
+    }
+  }
+
+  private forceSaveNow(): void {
+    const prev = this.txSnapshot;
+    this.txSnapshot = null;
+    this.saveToDisk();
+    this.txSnapshot = prev;
+  }
+
+  exec(sql: string): void {
+    const statements = this.splitTopLevelSql(sql);
+    for (const stmt of statements) {
+      const trimmed = stmt.trim();
+      if (!trimmed) continue;
+      const upper = trimmed.toUpperCase();
+      if (upper.startsWith('PRAGMA') || upper.startsWith('CREATE INDEX') || upper.startsWith('CREATE UNIQUE INDEX')) {
+        continue;
+      }
+      if (upper === 'BEGIN' || upper === 'BEGIN IMMEDIATE' || upper === 'BEGIN TRANSACTION') {
+        if (this.txSnapshot === null) {
+          this.txSnapshot = JSON.stringify(this.tables);
+        }
+        continue;
+      }
+      if (upper === 'COMMIT' || upper === 'END' || upper === 'END TRANSACTION') {
+        this.txSnapshot = null;
+        this.forceSaveNow();
+        continue;
+      }
+      if (upper === 'ROLLBACK') {
+        if (this.txSnapshot !== null) {
+          try {
+            this.tables = JSON.parse(this.txSnapshot) as Record<string, SqlRow[]>;
+          } catch {
+            this.tables = {};
+          }
+          this.txSnapshot = null;
+        }
+        continue;
+      }
+      const createMatch = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([\s\S]*)\)$/i.exec(trimmed);
+      if (createMatch) {
+        const tableName = createMatch[1].toLowerCase();
+        const body = createMatch[2];
+        const colDefs = this.splitCommaArgs(body);
+        const columns: string[] = [];
+        const uniqueCols: string[] = [];
+        const defaults: Record<string, unknown> = {};
+        let pk: string | undefined;
+
+        for (const def of colDefs) {
+          const cleanDef = def.trim();
+          if (!cleanDef) continue;
+          const defUpper = cleanDef.toUpperCase();
+          if (defUpper.startsWith('PRIMARY KEY') || defUpper.startsWith('UNIQUE') || defUpper.startsWith('FOREIGN KEY') || defUpper.startsWith('CHECK')) {
+            continue;
+          }
+          const colNameMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)\s+([\s\S]*)$/.exec(cleanDef);
+          if (!colNameMatch) continue;
+          const colName = colNameMatch[1];
+          const rest = colNameMatch[2];
+          columns.push(colName);
+          if (/\bPRIMARY\s+KEY\b/i.test(rest)) pk = colName;
+          if (/\bUNIQUE\b/i.test(rest) && !uniqueCols.includes(colName)) uniqueCols.push(colName);
+          const defaultMatch = /\bDEFAULT\s+('(?:''|[^'])*'|-?\d+(?:\.\d+)?)/i.exec(rest);
+          if (defaultMatch) {
+            defaults[colName] = this.parseLiteral(defaultMatch[1]);
+          }
+        }
+        this.schemas[tableName] = { columns, pk, uniqueCols, defaults };
+        if (!this.tables[tableName]) {
+          this.tables[tableName] = [];
+        }
+      }
+    }
+  }
+
+  prepare(sql: string): DbStatementLike {
+    const cleanSql = sql.trim().replace(/;+\s*$/, '');
+    return {
+      run: (...params: unknown[]): DbRunResult => this.executeRun(cleanSql, params),
+      get: (...params: unknown[]): unknown => this.executeSelect(cleanSql, params)[0],
+      all: (...params: unknown[]): unknown[] => this.executeSelect(cleanSql, params),
+    };
+  }
+
+  private executeRun(sql: string, params: unknown[]): DbRunResult {
+    const deleteMatch = /^DELETE\s+FROM\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+WHERE\s+([\s\S]+))?$/i.exec(sql);
+    if (deleteMatch) {
+      const table = deleteMatch[1].toLowerCase();
+      const whereClause = deleteMatch[2];
+      const rows = this.tables[table] || [];
+      if (!whereClause) {
+        const removed = rows.length;
+        this.tables[table] = [];
+        if (removed > 0) this.saveToDisk();
+        return { changes: removed };
+      }
+      const pred = this.compileWhere(whereClause, params).predicate;
+      const kept: SqlRow[] = [];
+      let removed = 0;
+      for (const row of rows) {
+        if (pred(row)) removed++;
+        else kept.push(row);
+      }
+      this.tables[table] = kept;
+      if (removed > 0) this.saveToDisk();
+      return { changes: removed };
+    }
+
+    const insertMatch = /^INSERT(?:\s+OR\s+(IGNORE|REPLACE))?\s+INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]+)\)\s*VALUES\s*\(([\s\S]*?)\)(?:\s+ON\s+CONFLICT\s*\(([^)]+)\)\s+DO\s+UPDATE\s+SET\s+([\s\S]+))?$/i.exec(
+      sql
+    );
+    if (insertMatch) {
+      const orMode = insertMatch[1] ? insertMatch[1].toUpperCase() : null;
+      const table = insertMatch[2].toLowerCase();
+      const cols = insertMatch[3].split(',').map((c) => c.trim());
+      const valueTokens = this.splitCommaArgs(insertMatch[4]);
+      const conflictCol = insertMatch[5]?.trim();
+      const updateSetClause = insertMatch[6]?.trim();
+
+      const schema = this.schemas[table] || { columns: cols, uniqueCols: [], defaults: {} };
+      const rows = (this.tables[table] = this.tables[table] || []);
+      const newRow: SqlRow = { ...schema.defaults };
+      let paramIdx = 0;
+      for (let i = 0; i < cols.length; i++) {
+        const tok = (valueTokens[i] ?? '').trim();
+        if (tok === '?') {
+          newRow[cols[i]] = params[paramIdx++];
+        } else {
+          newRow[cols[i]] = this.parseLiteral(tok);
+        }
+      }
+
+      const keyCheckCols: string[] = [];
+      if (conflictCol) keyCheckCols.push(conflictCol);
+      else {
+        if (schema.pk) keyCheckCols.push(schema.pk);
+        for (const uc of schema.uniqueCols) {
+          if (!keyCheckCols.includes(uc)) keyCheckCols.push(uc);
+        }
+      }
+
+      let existingIdx = -1;
+      for (const kCol of keyCheckCols) {
+        const val = newRow[kCol];
+        if (val === undefined || val === null || val === '') continue;
+        existingIdx = rows.findIndex((r) => r[kCol] === val);
+        if (existingIdx >= 0) break;
+      }
+
+      if (existingIdx >= 0) {
+        if (orMode === 'IGNORE') {
+          return { changes: 0 };
+        }
+        if (orMode === 'REPLACE') {
+          rows[existingIdx] = newRow;
+          this.saveToDisk();
+          return { changes: 1 };
+        }
+        if (conflictCol && updateSetClause) {
+          const target = { ...rows[existingIdx] };
+          const assigns = this.splitCommaArgs(updateSetClause);
+          for (const a of assigns) {
+            const eqIdx = a.indexOf('=');
+            if (eqIdx === -1) continue;
+            const lhs = a.slice(0, eqIdx).trim();
+            const rhs = a.slice(eqIdx + 1).trim();
+            if (rhs.toLowerCase().startsWith('excluded.')) {
+              const exCol = rhs.slice('excluded.'.length).trim();
+              target[lhs] = newRow[exCol];
+            } else if (rhs === '?') {
+              target[lhs] = params[paramIdx++];
+            } else {
+              target[lhs] = this.parseLiteral(rhs);
+            }
+          }
+          rows[existingIdx] = target;
+          this.saveToDisk();
+          return { changes: 1 };
+        }
+        throw new Error(`UNIQUE constraint failed: ${table}.${keyCheckCols[0] || 'id'}`);
+      }
+
+      rows.push(newRow);
+      this.saveToDisk();
+      return { changes: 1 };
+    }
+
+    throw new Error(`CompatDatabaseSync unsupported RUN SQL: ${sql.slice(0, 120)}`);
+  }
+
+  private executeSelect(sql: string, params: unknown[]): SqlRow[] {
+    const m = /^SELECT\s+([\s\S]+?)\s+FROM\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+([\s\S]+?))?(?:\s+LIMIT\s+(\?|\d+))?$/i.exec(
+      sql
+    );
+    if (!m) {
+      throw new Error(`CompatDatabaseSync unsupported SELECT SQL: ${sql.slice(0, 120)}`);
+    }
+    const selectList = m[1].trim();
+    const table = m[2].toLowerCase();
+    const whereClause = m[3]?.trim();
+    const orderByClause = m[4]?.trim();
+    const limitToken = m[5]?.trim();
+
+    let rows = [...(this.tables[table] || [])];
+    let usedParams = 0;
+
+    if (whereClause) {
+      const compiled = this.compileWhere(whereClause, params);
+      usedParams = compiled.consumed;
+      rows = rows.filter(compiled.predicate);
+    }
+
+    if (/^COUNT\(\*\)\s+as\s+([a-zA-Z_][a-zA-Z0-9_]*)$/i.test(selectList)) {
+      const aliasMatch = /^COUNT\(\*\)\s+as\s+([a-zA-Z_][a-zA-Z0-9_]*)$/i.exec(selectList)!;
+      return [{ [aliasMatch[1]]: rows.length }];
+    }
+
+    if (orderByClause) {
+      const orderSpecs = this.splitCommaArgs(orderByClause).map((spec) => {
+        const parts = spec.trim().split(/\s+/);
+        return {
+          col: parts[0],
+          desc: (parts[1] || 'ASC').toUpperCase() === 'DESC',
+        };
+      });
+      rows.sort((a, b) => {
+        for (const spec of orderSpecs) {
+          const av = a[spec.col];
+          const bv = b[spec.col];
+          if (av === bv) continue;
+          let cmp = 0;
+          if (typeof av === 'number' && typeof bv === 'number') {
+            cmp = av - bv;
+          } else {
+            const as = av === undefined || av === null ? '' : String(av);
+            const bs = bv === undefined || bv === null ? '' : String(bv);
+            cmp = as < bs ? -1 : 1;
+          }
+          if (cmp !== 0) return spec.desc ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+
+    if (limitToken) {
+      const limitVal = limitToken === '?' ? Number(params[usedParams] ?? 0) : Number(limitToken);
+      if (Number.isFinite(limitVal) && limitVal >= 0) {
+        rows = rows.slice(0, limitVal);
+      }
+    }
+
+    if (selectList === '*') {
+      return rows.map((r) => ({ ...r }));
+    }
+
+    const wantedCols = selectList.split(',').map((c) => c.trim());
+    return rows.map((r) => {
+      const out: SqlRow = {};
+      for (const col of wantedCols) {
+        out[col] = r[col];
+      }
+      return out;
+    });
+  }
+
+  private compileWhere(whereClause: string, params: unknown[]): { predicate: (row: SqlRow) => boolean; consumed: number } {
+    const tokens = this.tokenizeWhere(whereClause);
+    let pos = 0;
+    let paramIdx = 0;
+
+    // Pre-assign ? parameter indices in lexical order so nested predicates bind deterministically
+    const orderedParams: unknown[] = [];
+    for (const t of tokens) {
+      if (t.type === 'qmark') {
+        orderedParams.push(params[paramIdx++]);
+      }
+    }
+
+    let qCounter = 0;
+    const resolveExprValue = (exprToks: WhereToken[]): { evalFn: (row: SqlRow) => unknown } => {
+      if (exprToks.length === 1) {
+        const t = exprToks[0];
+        if (t.type === 'qmark') {
+          const v = orderedParams[qCounter++];
+          return { evalFn: () => v };
+        }
+        if (t.type === 'str' || t.type === 'num') {
+          const v = t.val;
+          return { evalFn: () => v };
+        }
+        if (t.type === 'ident') {
+          const col = String(t.val);
+          return { evalFn: (row) => row[col] };
+        }
+      }
+      if (
+        exprToks.length === 4 &&
+        exprToks[0].type === 'ident' &&
+        (String(exprToks[0].val).toUpperCase() === 'UPPER' || String(exprToks[0].val).toUpperCase() === 'LOWER') &&
+        exprToks[1].type === 'lparen' &&
+        exprToks[2].type === 'ident' &&
+        exprToks[3].type === 'rparen'
+      ) {
+        const fn = String(exprToks[0].val).toUpperCase();
+        const col = String(exprToks[2].val);
+        return {
+          evalFn: (row) => {
+            const raw = String(row[col] ?? '');
+            return fn === 'UPPER' ? raw.toUpperCase() : raw.toLowerCase();
+          },
+        };
+      }
+      throw new Error(`Unsupported WHERE expression in CompatDatabaseSync`);
+    };
+
+    const parseExprTokens = (): WhereToken[] => {
+      const start = tokens[pos];
+      if (
+        start &&
+        start.type === 'ident' &&
+        (String(start.val).toUpperCase() === 'UPPER' || String(start.val).toUpperCase() === 'LOWER') &&
+        tokens[pos + 1]?.type === 'lparen'
+      ) {
+        const slice = tokens.slice(pos, pos + 4);
+        pos += 4;
+        return slice;
+      }
+      pos += 1;
+      return [start];
+    };
+
+    const parseOr = (): ((row: SqlRow) => boolean) => {
+      const branches = [parseAnd()];
+      while (tokens[pos]?.type === 'kw' && tokens[pos].val === 'OR') {
+        pos++;
+        branches.push(parseAnd());
+      }
+      return branches.length === 1 ? branches[0] : (row) => branches.some((fn) => fn(row));
+    };
+
+    const parseAnd = (): ((row: SqlRow) => boolean) => {
+      const branches = [parsePrimary()];
+      while (tokens[pos]?.type === 'kw' && tokens[pos].val === 'AND') {
+        pos++;
+        branches.push(parsePrimary());
+      }
+      return branches.length === 1 ? branches[0] : (row) => branches.every((fn) => fn(row));
+    };
+
+    const parsePrimary = (): ((row: SqlRow) => boolean) => {
+      if (tokens[pos]?.type === 'lparen') {
+        pos++;
+        const inner = parseOr();
+        if (tokens[pos]?.type === 'rparen') pos++;
+        return inner;
+      }
+      const lhs = resolveExprValue(parseExprTokens());
+      const opTok = tokens[pos];
+      if (opTok?.type === 'kw' && opTok.val === 'IN') {
+        pos++;
+        if (tokens[pos]?.type === 'lparen') pos++;
+        const items: Array<(row: SqlRow) => unknown> = [];
+        while (pos < tokens.length && tokens[pos].type !== 'rparen') {
+          if (tokens[pos].type === 'comma') {
+            pos++;
+            continue;
+          }
+          items.push(resolveExprValue(parseExprTokens()).evalFn);
+        }
+        if (tokens[pos]?.type === 'rparen') pos++;
+        return (row) => {
+          const lv = lhs.evalFn(row);
+          return items.some((fn) => fn(row) === lv);
+        };
+      }
+      if (opTok?.type === 'op' && (opTok.val === '=' || opTok.val === '!=' || opTok.val === '<>')) {
+        pos++;
+        const rhs = resolveExprValue(parseExprTokens());
+        const isNotEq = opTok.val !== '=';
+        return (row) => {
+          const lv = lhs.evalFn(row);
+          const rv = rhs.evalFn(row);
+          const eq = lv === rv || (lv !== undefined && rv !== undefined && String(lv) === String(rv));
+          return isNotEq ? !eq : eq;
+        };
+      }
+      throw new Error(`Unsupported WHERE operator near token ${JSON.stringify(opTok)}`);
+    };
+
+    const predicate = parseOr();
+    return { predicate, consumed: paramIdx };
+  }
+
+  private tokenizeWhere(input: string): WhereToken[] {
+    const toks: WhereToken[] = [];
+    let i = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      if (ch === '(') {
+        toks.push({ type: 'lparen', val: '(' });
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        toks.push({ type: 'rparen', val: ')' });
+        i++;
+        continue;
+      }
+      if (ch === ',') {
+        toks.push({ type: 'comma', val: ',' });
+        i++;
+        continue;
+      }
+      if (ch === '?') {
+        toks.push({ type: 'qmark', val: '?' });
+        i++;
+        continue;
+      }
+      if (ch === "'") {
+        let j = i + 1;
+        let out = '';
+        while (j < input.length) {
+          if (input[j] === "'" && input[j + 1] === "'") {
+            out += "'";
+            j += 2;
+          } else if (input[j] === "'") {
+            j++;
+            break;
+          } else {
+            out += input[j++];
+          }
+        }
+        toks.push({ type: 'str', val: out });
+        i = j;
+        continue;
+      }
+      if ((ch === '!' || ch === '<') && (input[i + 1] === '=' || input[i + 1] === '>')) {
+        toks.push({ type: 'op', val: input.slice(i, i + 2) });
+        i += 2;
+        continue;
+      }
+      if (ch === '=') {
+        toks.push({ type: 'op', val: '=' });
+        i++;
+        continue;
+      }
+      if (/[0-9-]/.test(ch) && (ch !== '-' || /[0-9]/.test(input[i + 1] || ''))) {
+        let j = i + 1;
+        while (j < input.length && /[0-9.]/.test(input[j])) j++;
+        toks.push({ type: 'num', val: Number(input.slice(i, j)) });
+        i = j;
+        continue;
+      }
+      if (/[a-zA-Z_]/.test(ch)) {
+        let j = i + 1;
+        while (j < input.length && /[a-zA-Z0-9_]/.test(input[j])) j++;
+        const word = input.slice(i, j);
+        const upper = word.toUpperCase();
+        if (upper === 'AND' || upper === 'OR' || upper === 'IN') {
+          toks.push({ type: 'kw', val: upper });
+        } else {
+          toks.push({ type: 'ident', val: word });
+        }
+        i = j;
+        continue;
+      }
+      i++;
+    }
+    return toks;
+  }
+
+  private splitTopLevelSql(sql: string): string[] {
+    const out: string[] = [];
+    let current = '';
+    let inStr = false;
+    let depth = 0;
+    for (let i = 0; i < sql.length; i++) {
+      const ch = sql[i];
+      if (ch === "'") {
+        current += ch;
+        if (inStr && sql[i + 1] === "'") {
+          current += sql[++i];
+        } else {
+          inStr = !inStr;
+        }
+        continue;
+      }
+      if (!inStr) {
+        if (ch === '(') depth++;
+        else if (ch === ')' && depth > 0) depth--;
+        else if (ch === ';' && depth === 0) {
+          if (current.trim()) out.push(current);
+          current = '';
+          continue;
+        }
+      }
+      current += ch;
+    }
+    if (current.trim()) out.push(current);
+    return out;
+  }
+
+  private splitCommaArgs(raw: string): string[] {
+    const out: string[] = [];
+    let current = '';
+    let inStr = false;
+    let depth = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (ch === "'") {
+        current += ch;
+        if (inStr && raw[i + 1] === "'") {
+          current += raw[++i];
+        } else {
+          inStr = !inStr;
+        }
+        continue;
+      }
+      if (!inStr) {
+        if (ch === '(') depth++;
+        else if (ch === ')' && depth > 0) depth--;
+        else if (ch === ',' && depth === 0) {
+          out.push(current);
+          current = '';
+          continue;
+        }
+      }
+      current += ch;
+    }
+    if (current.trim()) out.push(current);
+    return out;
+  }
+
+  private parseLiteral(tok: string): unknown {
+    const t = tok.trim();
+    if (t.startsWith("'") && t.endsWith("'")) {
+      return t.slice(1, -1).replace(/''/g, "'");
+    }
+    if (/^-?\d+(?:\.\d+)?$/.test(t)) {
+      return Number(t);
+    }
+    if (t.toUpperCase() === 'NULL') return null;
+    return t;
+  }
+}
+
+interface WhereToken {
+  type: 'lparen' | 'rparen' | 'comma' | 'qmark' | 'str' | 'num' | 'ident' | 'op' | 'kw';
+  val: string | number;
+}
+
+type DatabaseSyncConstructor = new (dbPath: string) => DbSyncLike;
+
+function loadNodeSqliteDatabaseSync(): DatabaseSyncConstructor | null {
+  if (process.env.BODACARE_FORCE_JSON_DB === '1') {
+    return null;
+  }
+  try {
+    const getBuiltin = (process as unknown as { getBuiltinModule?: (id: string) => { DatabaseSync?: DatabaseSyncConstructor } | undefined })
+      .getBuiltinModule;
+    if (typeof getBuiltin === 'function') {
+      const mod = getBuiltin('node:sqlite');
+      if (mod?.DatabaseSync) return mod.DatabaseSync;
+    }
+  } catch {
+    // try createRequire fallback below
+  }
+  try {
+    const req = createRequire(DB_MODULE_FILENAME);
+    const mod = req('node:sqlite') as { DatabaseSync?: DatabaseSyncConstructor } | undefined;
+    if (mod?.DatabaseSync) return mod.DatabaseSync;
+  } catch {
+    // node:sqlite unavailable on this runtime; fallback adapter will be used
+  }
+  return null;
+}
+
+let dbInstance: DbSyncLike | null = null;
+let dbRuntimeEngine: 'node:sqlite' | 'json-compat' = 'node:sqlite';
+
+export function getDbRuntimeInfo(): { engine: 'node:sqlite' | 'json-compat'; dbPath: string } {
+  return {
+    engine: dbRuntimeEngine,
+    dbPath: dbRuntimeEngine === 'node:sqlite' ? SQLITE_PATH : `${SQLITE_PATH}.compat.json`,
+  };
+}
 
 export function normalizePhoneKey(raw: string): string {
   const checked = validateUgandaPhone(raw || '');
@@ -101,7 +762,7 @@ export function generateRecordCode(prefix: string, seqHint?: number): string {
   return `BCU-${prefix}-${num}${tail}`;
 }
 
-export function getDb(): DatabaseSync {
+export function getDb(): DbSyncLike {
   if (dbInstance) return dbInstance;
 
   try {
@@ -119,13 +780,35 @@ export function getDb(): DatabaseSync {
     }
   }
 
-  const db = new DatabaseSync(SQLITE_PATH);
+  let db: DbSyncLike;
+  const NativeDatabaseSync = loadNodeSqliteDatabaseSync();
+  if (NativeDatabaseSync) {
+    try {
+      db = new NativeDatabaseSync(SQLITE_PATH);
+      dbRuntimeEngine = 'node:sqlite';
+    } catch {
+      db = new CompatDatabaseSync(`${SQLITE_PATH}.compat.json`);
+      dbRuntimeEngine = 'json-compat';
+    }
+  } else {
+    db = new CompatDatabaseSync(`${SQLITE_PATH}.compat.json`);
+    dbRuntimeEngine = 'json-compat';
+  }
+
   try {
     db.exec('PRAGMA journal_mode = WAL;');
   } catch {
-    db.exec('PRAGMA journal_mode = DELETE;');
+    try {
+      db.exec('PRAGMA journal_mode = DELETE;');
+    } catch {
+      // ignore pragma failure on fallback engine
+    }
   }
-  db.exec('PRAGMA foreign_keys = ON;');
+  try {
+    db.exec('PRAGMA foreign_keys = ON;');
+  } catch {
+    // ignore pragma failure on fallback engine
+  }
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS stages (
@@ -472,7 +1155,7 @@ const DEFAULT_SUPER_ADMIN_PERMS: AdminPermissions = {
   deleteRecords: true,
 };
 
-function seedInitialAndMigrateLegacy(db: DatabaseSync): void {
+function seedInitialAndMigrateLegacy(db: DbSyncLike): void {
   const nowIso = new Date().toISOString();
 
   // 1. ALWAYS ensure Founder Super Admin exists in RBAC table (never deleted even on membership reset)

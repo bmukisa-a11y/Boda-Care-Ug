@@ -26,11 +26,11 @@ import {
   KeyRound,
   ArrowRight,
   LogOut,
-  Eye,
-  EyeOff,
+  Edit3,
 } from 'lucide-react';
 import type {
   BatterySwapStation,
+  BusinessListing,
   PassengerProfile,
   ResetCategoryId,
   RiderProfile,
@@ -44,12 +44,13 @@ import type {
 import { storage } from '../../lib/storage';
 import {
   clearSuperAdminSession,
+  getSuperAdminAuthHeaders,
   getSuperAdminSessionInfo,
   getSuperAdminToken,
-  setSuperAdminSession,
   subscribeSuperAdminSession,
 } from '../../lib/superAdminSession';
 import {
+  MaintenanceCentreFormModal,
   PassengerFormModal,
   RiderFormModal,
   StageFormModal,
@@ -58,6 +59,7 @@ import {
 
 interface AdminSystemResetHubProps {
   currentRole?: UserRole;
+  onRequestAdminLogin?: () => void;
   onDataChanged?: () => void;
   onNavigateRegistryTab?: (
     registryTab: 'riders' | 'passengers' | 'stages' | 'stations' | 'centres' | 'jobs'
@@ -142,6 +144,7 @@ const ALL_RESET_CATEGORY_IDS: ResetCategoryId[] = CATEGORY_META.map((c) => c.id)
 
 export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
   currentRole = 'super_admin',
+  onRequestAdminLogin,
   onDataChanged,
   onNavigateRegistryTab,
 }) => {
@@ -154,13 +157,6 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     email: string;
     phone: string;
   } | null>(null);
-  const [credStatusLoading, setCredStatusLoading] = useState(true);
-  const [authIdentifier, setAuthIdentifier] = useState('bmukisa@bodawerk.co.ug');
-  const [authPasscode, setAuthPasscode] = useState('');
-  const [authConfirmPasscode, setAuthConfirmPasscode] = useState('');
-  const [showAuthPasscode, setShowAuthPasscode] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   const [showChangePasscodeModal, setShowChangePasscodeModal] = useState(false);
   const [currentPassInput, setCurrentPassInput] = useState('');
@@ -197,12 +193,18 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
   const [resetBusy, setResetBusy] = useState(false);
   const [lastResetSummary, setLastResetSummary] = useState<string | null>(null);
 
-  // Direct Manual Registration Modals State
+  // Direct Manual Registration & Inline Edit Modals State
   const [stagesCache, setStagesCache] = useState<Stage[]>(() => storage.getStages());
   const [showRiderModal, setShowRiderModal] = useState(false);
   const [showPassengerModal, setShowPassengerModal] = useState(false);
   const [showStageModal, setShowStageModal] = useState(false);
   const [showStationModal, setShowStationModal] = useState(false);
+  const [showCentreModal, setShowCentreModal] = useState(false);
+  const [editingRider, setEditingRider] = useState<RiderProfile | null>(null);
+  const [editingPassenger, setEditingPassenger] = useState<PassengerProfile | null>(null);
+  const [editingStage, setEditingStage] = useState<Stage | null>(null);
+  const [editingStation, setEditingStation] = useState<BatterySwapStation | null>(null);
+  const [editingCentre, setEditingCentre] = useState<BusinessListing | null>(null);
 
   useEffect(() => {
     const unsub = subscribeSuperAdminSession(() => {
@@ -223,17 +225,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
   }, []);
 
   const getAuthHeaders = useCallback((): Record<string, string> => {
-    const token = getSuperAdminToken();
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'x-admin-id': 'admin-founder-mukisa',
-      'x-admin-role': 'super_admin',
-      'x-actor-name': 'Brian Mukisa (Super Admin)',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    return headers;
+    return getSuperAdminAuthHeaders();
   }, []);
 
   const parseApiJson = useCallback(async <T,>(resp: Response, endpointLabel: string): Promise<T> => {
@@ -269,7 +261,6 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
   }, []);
 
   const loadCredentialStatus = useCallback(async () => {
-    setCredStatusLoading(true);
     try {
       const resp = await fetch('/api/auth/super-admin/status', {
         headers: { Accept: 'application/json' },
@@ -284,28 +275,19 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
         phone: string;
         error?: string;
       }>(resp, '/api/auth/super-admin/status');
-      if (!resp.ok) {
-        throw new Error(json.error || `Credential status check failed (HTTP ${resp.status}).`);
+      if (resp.ok) {
+        setCredStatus(json);
       }
-      setCredStatus(json);
-      if (json.email) setAuthIdentifier(json.email);
-      setAuthError(null);
-    } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to reach Super Admin authentication API.'
-      );
-    } finally {
-      setCredStatusLoading(false);
+    } catch {
+      // Non-blocking status check for passcode change button visibility
     }
   }, [parseApiJson]);
 
   useEffect(() => {
-    if (currentRole === 'super_admin') {
+    if (currentRole === 'super_admin' && sessionInfo.unlocked) {
       loadCredentialStatus();
     }
-  }, [currentRole, loadCredentialStatus]);
+  }, [currentRole, sessionInfo.unlocked, loadCredentialStatus]);
 
   const fetchOverview = useCallback(async () => {
     const token = getSuperAdminToken();
@@ -326,13 +308,14 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
       );
       if (resp.status === 401 || resp.status === 403) {
         clearSuperAdminSession();
-        setError(data.error || 'Super Admin session expired. Please unlock again.');
+        setError(data.error || 'Super Admin session expired. Please sign in again.');
         return;
       }
       if (!resp.ok) {
         throw new Error(data.error || 'Failed to load App Reset & Member Management overview.');
       }
       setOverview(data);
+      void storage.syncDirectoryFromServer();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to reach System Reset backend.');
     } finally {
@@ -381,68 +364,6 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     );
   }
 
-  const handleUnlockOrClaim = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthBusy(true);
-    try {
-      const isClaim = Boolean(credStatus?.requiresSetup);
-      const endpoint = isClaim ? '/api/auth/super-admin/claim' : '/api/auth/super-admin/unlock';
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(
-          isClaim
-            ? {
-                identifier: authIdentifier.trim(),
-                passcode: authPasscode,
-                confirmPasscode: authConfirmPasscode,
-              }
-            : {
-                identifier: authIdentifier.trim(),
-                passcode: authPasscode,
-              }
-        ),
-      });
-      const json = await parseApiJson<{
-        token: string;
-        expiresAt: string;
-        admin: {
-          id: string;
-          fullName: string;
-          email: string;
-          phone: string;
-          role: 'super_admin';
-        };
-        error?: string;
-        requiresSetup?: boolean;
-      }>(resp, endpoint);
-      if (!resp.ok) {
-        if (json.requiresSetup) {
-          await loadCredentialStatus();
-        }
-        throw new Error(json.error || 'Authentication failed.');
-      }
-      setSuperAdminSession(json.token, json.expiresAt, json.admin);
-      setAuthPasscode('');
-      setAuthConfirmPasscode('');
-      await loadCredentialStatus();
-      showNotice(
-        'success',
-        isClaim
-          ? 'Super Admin security passcode configured & session unlocked.'
-          : 'Super Admin session verified & unlocked.'
-      );
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to authenticate.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const handleLockSession = async () => {
     const token = getSuperAdminToken();
     if (token) {
@@ -453,7 +374,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     }
     clearSuperAdminSession();
     setOverview(null);
-    showNotice('warning', 'Super Admin reset session locked.');
+    showNotice('warning', 'Super Admin session signed out & locked.');
   };
 
   const handleChangePasscode = async (e: React.FormEvent) => {
@@ -498,139 +419,34 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     }
   };
 
-  // Super Admin Passcode Verification Gate
+  // Unified Main Super Admin Session Gate (no secondary vault passcode screen)
   if (!sessionInfo.unlocked) {
-    if (credStatusLoading && !credStatus) {
-      return (
-        <div className="max-w-lg mx-auto bg-white rounded-2xl border border-slate-200 p-8 shadow-sm text-center space-y-3">
-          <RefreshCw className="w-6 h-6 animate-spin text-slate-600 mx-auto" />
-          <p className="text-xs font-semibold text-slate-600">
-            Checking Super Admin security credential status...
+    return (
+      <div className="max-w-lg mx-auto bg-white rounded-2xl border border-slate-200 p-8 shadow-sm text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-[#0B192C] text-amber-400 flex items-center justify-center mx-auto">
+          <Lock className="w-6 h-6" />
+        </div>
+        <div className="space-y-1">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+            Admin Control Center
+          </span>
+          <h3 className="text-lg font-extrabold text-slate-900">
+            Super Administrator Session Required
+          </h3>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            App Reset &amp; Member Management uses Brian Mukisa’s main verified administrator session. Sign in once to access database reset and full member management tools.
           </p>
         </div>
-      );
-    }
-
-    const isSetup = Boolean(credStatus?.requiresSetup);
-    const sourceBadge =
-      credStatus?.source === 'env'
-        ? 'Managed by Server Env (SUPER_ADMIN_PASSCODE)'
-        : credStatus?.source === 'sqlite_scrypt'
-        ? 'Configured in Database (scrypt Encrypted)'
-        : 'First-Time Setup Required';
-
-    return (
-      <div className="max-w-lg mx-auto bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
-        <div className="flex items-start gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-[#0B192C] text-amber-400 flex items-center justify-center shrink-0">
-            <KeyRound className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-700">
-                Restricted Executive Vault
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700">
-                {sourceBadge}
-              </span>
-            </div>
-            <h3 className="text-lg font-extrabold text-slate-900 mt-0.5">
-              App Reset &amp; Member Management
-            </h3>
-            <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-              {isSetup
-                ? 'First-time security setup: Create a private Super Admin passcode (minimum 6 characters; 12+ recommended) known only to Brian Mukisa. Existing member records are untouched.'
-                : credStatus?.source === 'env'
-                ? 'Enter the private SUPER_ADMIN_PASSCODE configured in your server environment to unlock App Reset & Member Management.'
-                : 'Enter Brian Mukisa’s Super Admin security passcode to unlock database reset and member management tools.'}
-            </p>
-          </div>
-        </div>
-
-        {authError && (
-          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-800">
-            {authError}
-          </div>
-        )}
-
-        <form onSubmit={handleUnlockOrClaim} className="space-y-3 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Super Admin Email or Phone
-            </label>
-            <input
-              type="text"
-              required
-              value={authIdentifier}
-              onChange={(e) => setAuthIdentifier(e.target.value)}
-              placeholder="bmukisa@bodawerk.co.ug or +256772100240"
-              className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-900"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              {isSetup ? 'Create Private Security Passcode (min 6 chars)' : 'Super Admin Security Passcode'}
-            </label>
-            <div className="relative">
-              <input
-                type={showAuthPasscode ? 'text' : 'password'}
-                required
-                minLength={6}
-                autoComplete={isSetup ? 'new-password' : 'current-password'}
-                value={authPasscode}
-                onChange={(e) => setAuthPasscode(e.target.value)}
-                placeholder="Enter private security passcode"
-                className="w-full p-2.5 pr-10 border border-slate-300 rounded-xl font-mono text-slate-900"
-              />
-              <button
-                type="button"
-                onClick={() => setShowAuthPasscode((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
-                aria-label={showAuthPasscode ? 'Hide passcode' : 'Show passcode'}
-              >
-                {showAuthPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {isSetup && (
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Confirm Private Security Passcode
-              </label>
-              <input
-                type={showAuthPasscode ? 'text' : 'password'}
-                required
-                minLength={6}
-                autoComplete="new-password"
-                value={authConfirmPasscode}
-                onChange={(e) => setAuthConfirmPasscode(e.target.value)}
-                placeholder="Re-enter security passcode"
-                className="w-full p-2.5 border border-slate-300 rounded-xl font-mono text-slate-900"
-              />
-            </div>
-          )}
-
+        {onRequestAdminLogin && (
           <button
-            type="submit"
-            disabled={authBusy}
-            className="w-full py-2.5 px-4 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            type="button"
+            onClick={onRequestAdminLogin}
+            className="px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer"
           >
             <Unlock className="w-4 h-4 text-amber-400" />
-            <span>
-              {authBusy
-                ? 'Verifying...'
-                : isSetup
-                ? 'Save Private Passcode & Unlock'
-                : 'Unlock App Reset & Member Management'}
-            </span>
+            <span>Sign In as Super Admin (Brian Mukisa)</span>
           </button>
-        </form>
-
-        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600">
-          Authorized Operator: <strong>{credStatus?.fullName || 'Brian Mukisa'}</strong> ({credStatus?.email || 'bmukisa@bodawerk.co.ug'}). Session tokens remain in memory only and lock automatically when cleared or expired.
-        </div>
+        )}
       </div>
     );
   }
@@ -835,34 +651,41 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     }
   };
 
-  // Direct Manual Registration Handlers (from within App Reset & Member Management)
+  // Direct Manual Registration & Edit Handlers (from within App Reset & Member Management)
   const handleManualRegisterRider = async (
     rider: RiderProfile,
     channels: Array<'in_app' | 'sms' | 'whatsapp'>
   ) => {
-    const resp = await fetch('/api/admin/riders', {
-      method: 'POST',
+    const isEdit = Boolean(editingRider);
+    const endpoint = isEdit ? `/api/admin/riders/${encodeURIComponent(rider.id)}` : '/api/admin/riders';
+    const resp = await fetch(endpoint, {
+      method: isEdit ? 'PUT' : 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ rider, confirmationChannels: channels }),
+      body: JSON.stringify(isEdit ? rider : { rider, confirmationChannels: channels }),
     });
     const json = await parseApiJson<{
       rider: RiderProfile;
       deliveries?: Array<{ status: string }>;
       error?: string;
-    }>(resp, '/api/admin/riders');
+    }>(resp, endpoint);
     if (!resp.ok) {
-      throw new Error(json.error || `Failed to register rider (HTTP ${resp.status})`);
+      throw new Error(json.error || `Failed to save rider (HTTP ${resp.status})`);
     }
+    setEditingRider(null);
     await storage.syncDirectoryFromServer();
     await fetchOverview();
     onDataChanged?.();
+    if (isEdit) {
+      showNotice('success', `Rider "${json.rider.fullName}" updated successfully.`);
+      return;
+    }
     const blockedCount = Array.isArray(json.deliveries)
       ? json.deliveries.filter((d) => d.status === 'blocked_unconfigured').length
       : 0;
     showNotice(
       blockedCount > 0 ? 'warning' : 'success',
       blockedCount > 0
-        ? `Rider "${json.rider.fullName}" (${json.rider.riderIdNumber}) registered in SQLite. In-app confirmation active; SMS/WhatsApp awaiting provider credentials.`
+        ? `Rider "${json.rider.fullName}" (${json.rider.riderIdNumber}) registered. In-app confirmation active; SMS/WhatsApp awaiting provider credentials.`
         : `Rider "${json.rider.fullName}" (${json.rider.riderIdNumber}) registered and welcome confirmation dispatched.`
     );
   };
@@ -871,60 +694,156 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
     passenger: PassengerProfile,
     channels: Array<'in_app' | 'sms' | 'whatsapp'>
   ) => {
-    const resp = await fetch('/api/admin/passengers', {
-      method: 'POST',
+    const isEdit = Boolean(editingPassenger);
+    const endpoint = isEdit
+      ? `/api/admin/passengers/${encodeURIComponent(passenger.id)}`
+      : '/api/admin/passengers';
+    const resp = await fetch(endpoint, {
+      method: isEdit ? 'PUT' : 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify({ passenger, confirmationChannels: channels }),
+      body: JSON.stringify(isEdit ? passenger : { passenger, confirmationChannels: channels }),
     });
-    const json = await parseApiJson<{ passenger: PassengerProfile; error?: string }>(
-      resp,
-      '/api/admin/passengers'
-    );
+    const json = await parseApiJson<{ passenger: PassengerProfile; error?: string }>(resp, endpoint);
     if (!resp.ok) {
-      throw new Error(json.error || `Failed to register passenger (HTTP ${resp.status})`);
+      throw new Error(json.error || `Failed to save passenger (HTTP ${resp.status})`);
     }
+    setEditingPassenger(null);
     await storage.syncDirectoryFromServer();
     await fetchOverview();
     onDataChanged?.();
     showNotice(
       'success',
-      `Passenger "${json.passenger.fullName}" (${json.passenger.passengerIdNumber}) registered in SQLite database.`
+      isEdit
+        ? `Passenger "${json.passenger.fullName}" updated successfully.`
+        : `Passenger "${json.passenger.fullName}" (${json.passenger.passengerIdNumber}) registered.`
     );
   };
 
   const handleManualRegisterStage = async (stage: Stage) => {
-    const resp = await fetch('/api/admin/stages', {
-      method: 'POST',
+    const isEdit = Boolean(editingStage);
+    const endpoint = isEdit ? `/api/admin/stages/${encodeURIComponent(stage.id)}` : '/api/admin/stages';
+    const resp = await fetch(endpoint, {
+      method: isEdit ? 'PUT' : 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(stage),
     });
-    const json = await parseApiJson<{ stage: Stage; error?: string }>(resp, '/api/admin/stages');
+    const json = await parseApiJson<{ stage: Stage; error?: string }>(resp, endpoint);
     if (!resp.ok) {
-      throw new Error(json.error || `Failed to register boda stage (HTTP ${resp.status})`);
+      throw new Error(json.error || `Failed to save boda stage (HTTP ${resp.status})`);
     }
+    setEditingStage(null);
     await storage.syncDirectoryFromServer();
     await fetchOverview();
     onDataChanged?.();
-    showNotice('success', `Boda Stage "${json.stage.name}" (${json.stage.stageCode}) registered.`);
+    showNotice(
+      'success',
+      isEdit
+        ? `Boda Stage "${json.stage.name}" updated.`
+        : `Boda Stage "${json.stage.name}" (${json.stage.stageCode}) registered.`
+    );
   };
 
   const handleManualRegisterStation = async (station: BatterySwapStation) => {
-    const resp = await fetch('/api/admin/stations', {
-      method: 'POST',
+    const isEdit = Boolean(editingStation);
+    const endpoint = isEdit
+      ? `/api/admin/stations/${encodeURIComponent(station.id)}`
+      : '/api/admin/stations';
+    const resp = await fetch(endpoint, {
+      method: isEdit ? 'PUT' : 'POST',
       headers: getAuthHeaders(),
       body: JSON.stringify(station),
     });
-    const json = await parseApiJson<{ station: BatterySwapStation; error?: string }>(
-      resp,
-      '/api/admin/stations'
-    );
+    const json = await parseApiJson<{ station: BatterySwapStation; error?: string }>(resp, endpoint);
     if (!resp.ok) {
-      throw new Error(json.error || `Failed to register swap station (HTTP ${resp.status})`);
+      throw new Error(json.error || `Failed to save swap station (HTTP ${resp.status})`);
     }
+    setEditingStation(null);
     await storage.syncDirectoryFromServer();
     await fetchOverview();
     onDataChanged?.();
-    showNotice('success', `Battery Swap Station "${json.station.name}" (${json.station.stationCode}) registered.`);
+    showNotice(
+      'success',
+      isEdit
+        ? `Battery Swap Station "${json.station.name}" updated.`
+        : `Battery Swap Station "${json.station.name}" (${json.station.stationCode}) registered.`
+    );
+  };
+
+  const handleManualRegisterCentre = async (centre: BusinessListing) => {
+    const isEdit = Boolean(editingCentre);
+    const endpoint = isEdit
+      ? `/api/admin/centres/${encodeURIComponent(centre.id)}`
+      : '/api/admin/centres';
+    const resp = await fetch(endpoint, {
+      method: isEdit ? 'PUT' : 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(centre),
+    });
+    const json = await parseApiJson<{ centre: BusinessListing; error?: string }>(resp, endpoint);
+    if (!resp.ok) {
+      throw new Error(json.error || `Failed to save maintenance centre (HTTP ${resp.status})`);
+    }
+    setEditingCentre(null);
+    await storage.syncDirectoryFromServer();
+    await fetchOverview();
+    onDataChanged?.();
+    showNotice(
+      'success',
+      isEdit
+        ? `Maintenance Centre "${json.centre.name}" updated.`
+        : `Maintenance Centre "${json.centre.name}" (${json.centre.centreCode || json.centre.id}) registered.`
+    );
+  };
+
+  const canInlineEditCategory = (cat: ResetCategoryId) =>
+    cat === 'riders' ||
+    cat === 'passengers' ||
+    cat === 'stages' ||
+    cat === 'swap_stations' ||
+    cat === 'maintenance_centres';
+
+  const handleOpenEditItem = async (item: SystemResetOverviewItem) => {
+    const findRecord = () => {
+      if (item.category === 'riders') return storage.getRiders().find((r) => r.id === item.id);
+      if (item.category === 'passengers') return storage.getPassengers().find((p) => p.id === item.id);
+      if (item.category === 'stages') return storage.getStages().find((s) => s.id === item.id);
+      if (item.category === 'swap_stations') return storage.getSwapStations().find((st) => st.id === item.id);
+      if (item.category === 'maintenance_centres') return storage.getBusinesses().find((b) => b.id === item.id);
+      return undefined;
+    };
+
+    let record = findRecord();
+    if (!record) {
+      await storage.syncDirectoryFromServer();
+      record = findRecord();
+    }
+    if (!record) {
+      showNotice('error', `Could not load full details for "${item.title}". Try refreshing.`);
+      return;
+    }
+
+    if (item.category === 'riders') {
+      setEditingRider(record as RiderProfile);
+      setShowRiderModal(true);
+    } else if (item.category === 'passengers') {
+      setEditingPassenger(record as PassengerProfile);
+      setShowPassengerModal(true);
+    } else if (item.category === 'stages') {
+      setEditingStage(record as Stage);
+      setShowStageModal(true);
+    } else if (item.category === 'swap_stations') {
+      setEditingStation(record as BatterySwapStation);
+      setShowStationModal(true);
+    } else if (item.category === 'maintenance_centres') {
+      setEditingCentre(record as BusinessListing);
+      setShowCentreModal(true);
+    }
+  };
+
+  const handleSingleDeleteItem = (item: SystemResetOverviewItem) => {
+    const key = `${item.category}:${item.id}`;
+    setSelectedMap({ [key]: { category: item.category, id: item.id } });
+    setShowSelectiveModal(true);
   };
 
   // Compute exact counts scheduled for active confirmation dialog
@@ -1133,7 +1052,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setShowStageModal(true)}
+              onClick={() => {
+                setEditingStage(null);
+                setShowStageModal(true);
+              }}
               className="p-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <PlusCircle className="w-3.5 h-3.5" />
@@ -1141,7 +1063,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowRiderModal(true)}
+              onClick={() => {
+                setEditingRider(null);
+                setShowRiderModal(true);
+              }}
               className="p-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <PlusCircle className="w-3.5 h-3.5" />
@@ -1149,7 +1074,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowPassengerModal(true)}
+              onClick={() => {
+                setEditingPassenger(null);
+                setShowPassengerModal(true);
+              }}
               className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <PlusCircle className="w-3.5 h-3.5" />
@@ -1157,31 +1085,35 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setShowStationModal(true)}
+              onClick={() => {
+                setEditingStation(null);
+                setShowStationModal(true);
+              }}
               className="p-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <PlusCircle className="w-3.5 h-3.5" />
               <span>Add Swap Station</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingCentre(null);
+                setShowCentreModal(true);
+              }}
+              className="p-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>Add Garage</span>
+            </button>
             {onNavigateRegistryTab && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onNavigateRegistryTab('centres')}
-                  className="p-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>Add Garage</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateRegistryTab('jobs')}
-                  className="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>Add Job</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => onNavigateRegistryTab('jobs')}
+                className="p-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Add Job</span>
+              </button>
             )}
           </div>
         </div>
@@ -1208,7 +1140,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
           }`}
         >
           <CheckSquare className="w-4 h-4" />
-          <span>Selective Deletion ({overview?.totalRemovable ?? 0})</span>
+          <span>Member Directory &amp; Edit/Delete ({overview?.totalRemovable ?? 0})</span>
         </button>
 
         <button
@@ -1494,6 +1426,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
                     <th className="p-3">Details &amp; Phone</th>
                     <th className="p-3">Location</th>
                     <th className="p-3">Status &amp; Date</th>
+                    <th className="p-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1545,6 +1478,28 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
                             </span>
                           )}
                         </td>
+                        <td className="p-3 text-right whitespace-nowrap space-x-1" onClick={(e) => e.stopPropagation()}>
+                          {canInlineEditCategory(item.category) && (
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenEditItem(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-100 text-slate-800 font-bold text-[11px] cursor-pointer"
+                              title={`Edit ${item.title}`}
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleSingleDeleteItem(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px] cursor-pointer"
+                            title={`Delete ${item.title}`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete</span>
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
@@ -1564,7 +1519,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
                 Manual Registration — Build Clean Membership Database
               </h3>
               <p className="text-xs text-slate-500">
-                Directly register verified Riders, Passengers, Boda Stages, and Battery Swap Stations into SQLite and immediately publish to live directories and registration confirmations.
+                Directly register verified Riders, Passengers, Boda Stages, Battery Swap Stations, and Maintenance Centres/Garages into the live database.
               </p>
             </div>
             {onNavigateRegistryTab && (
@@ -1579,7 +1534,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col justify-between gap-4">
               <div>
                 <div className="flex items-center justify-between">
@@ -1597,7 +1552,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowRiderModal(true)}
+                onClick={() => {
+                  setEditingRider(null);
+                  setShowRiderModal(true);
+                }}
                 className="w-full py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -1622,7 +1580,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowPassengerModal(true)}
+                onClick={() => {
+                  setEditingPassenger(null);
+                  setShowPassengerModal(true);
+                }}
                 className="w-full py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -1647,7 +1608,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowStageModal(true)}
+                onClick={() => {
+                  setEditingStage(null);
+                  setShowStageModal(true);
+                }}
                 className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -1672,11 +1636,42 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setShowStationModal(true)}
+                onClick={() => {
+                  setEditingStation(null);
+                  setShowStationModal(true);
+                }}
                 className="w-full py-2 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" />
                 <span>Register Swap Station</span>
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col justify-between gap-4">
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="w-9 h-9 rounded-xl bg-teal-100 text-teal-800 flex items-center justify-center">
+                    <Wrench className="w-5 h-5" />
+                  </div>
+                  <span className="font-mono font-extrabold text-lg text-slate-900 tabular-nums">
+                    {overview?.counts.maintenance_centres ?? 0}
+                  </span>
+                </div>
+                <h4 className="font-bold text-sm text-slate-900 mt-3">Register Garage / Centre</h4>
+                <p className="text-slate-600 mt-1">
+                  Garage name, lead mechanic, phone, electric/petrol service capability, brands &amp; hours.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCentre(null);
+                  setShowCentreModal(true);
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Register Garage / Centre</span>
               </button>
             </div>
           </div>
@@ -1684,7 +1679,7 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
           {onNavigateRegistryTab && (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
               <span className="text-slate-600">
-                Need to edit existing members, approve KYC, transfer riders between stages, or manage Maintenance Garages?
+                Need bulk CSV/JSON exports, rider stage transfers, or delegated sub-admin RBAC roles?
               </span>
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1696,10 +1691,10 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onNavigateRegistryTab('centres')}
+                  onClick={() => setSubTab('selective')}
                   className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 font-bold text-slate-800 cursor-pointer"
                 >
-                  Add Garage / Centre
+                  Edit / Delete Existing Members
                 </button>
               </div>
             </div>
@@ -1985,30 +1980,56 @@ export const AdminSystemResetHub: React.FC<AdminSystemResetHubProps> = ({
         </div>
       )}
 
-      {/* Direct Manual Registration Modals */}
+      {/* Direct Manual Registration & Edit Modals */}
       {showRiderModal && (
         <RiderFormModal
+          initial={editingRider}
           stages={stagesCache}
           onSave={handleManualRegisterRider}
-          onClose={() => setShowRiderModal(false)}
+          onClose={() => {
+            setShowRiderModal(false);
+            setEditingRider(null);
+          }}
         />
       )}
       {showPassengerModal && (
         <PassengerFormModal
+          initial={editingPassenger}
           onSave={handleManualRegisterPassenger}
-          onClose={() => setShowPassengerModal(false)}
+          onClose={() => {
+            setShowPassengerModal(false);
+            setEditingPassenger(null);
+          }}
         />
       )}
       {showStageModal && (
         <StageFormModal
+          initial={editingStage}
           onSave={handleManualRegisterStage}
-          onClose={() => setShowStageModal(false)}
+          onClose={() => {
+            setShowStageModal(false);
+            setEditingStage(null);
+          }}
         />
       )}
       {showStationModal && (
         <StationFormModal
+          initial={editingStation}
           onSave={handleManualRegisterStation}
-          onClose={() => setShowStationModal(false)}
+          onClose={() => {
+            setShowStationModal(false);
+            setEditingStation(null);
+          }}
+        />
+      )}
+      {showCentreModal && (
+        <MaintenanceCentreFormModal
+          initial={editingCentre}
+          onSave={handleManualRegisterCentre}
+          onClose={() => {
+            setShowCentreModal(false);
+            setEditingCentre(null);
+          }}
         />
       )}
 

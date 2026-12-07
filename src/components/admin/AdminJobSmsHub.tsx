@@ -42,6 +42,7 @@ import {
   Stage,
 } from '../../types';
 import { storage } from '../../lib/storage';
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 import { formatUgx } from '../../lib/i18n';
 import {
   buildJobDeepLink,
@@ -68,11 +69,6 @@ const JOB_TYPES: { value: BodaJob['type']; label: string }[] = [
   { value: 'corporate_boda', label: 'Corporate Staff Transport' },
   { value: 'passenger_contract', label: 'Scheduled Passenger Contract' },
 ];
-
-const ADMIN_AUTH_HEADERS: Record<string, string> = {
-  'x-admin-id': 'admin-founder-mukisa',
-  'x-admin-role': 'super_admin',
-};
 
 export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
   adminName = 'Brian Mukisa (Super Admin)',
@@ -195,7 +191,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
       }).catch(() => {});
 
       const dashResp = await fetch('/api/job-notifications/dashboard', {
-        headers: ADMIN_AUTH_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       });
       const dashCt = dashResp.headers.get('content-type') || '';
       if (dashResp.ok && dashCt.includes('application/json')) {
@@ -241,7 +237,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
       }
 
       const campResp = await fetch('/api/sms/campaigns', {
-        headers: ADMIN_AUTH_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       });
       const campCt = campResp.headers.get('content-type') || '';
       if (campResp.ok && campCt.includes('application/json')) {
@@ -591,11 +587,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
     try {
       const resp = await fetch('/api/job-notifications/broadcast', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-actor-name': adminName,
-          ...ADMIN_AUTH_HEADERS,
-        },
+        headers: getSuperAdminAuthHeaders({ 'x-actor-name': adminName }),
         body: JSON.stringify({
           job: targetJob,
           dispatchMode: mode,
@@ -672,11 +664,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
     try {
       const resp = await fetch('/api/job-notifications/retry', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-actor-name': adminName,
-          ...ADMIN_AUTH_HEADERS,
-        },
+        headers: getSuperAdminAuthHeaders({ 'x-actor-name': adminName }),
         body: JSON.stringify({
           deliveryIds: params.deliveryIds,
           broadcastId: params.broadcastId,
@@ -844,7 +832,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
       storage.deleteJob(j.id);
       await fetch(`/api/jobs/${encodeURIComponent(j.id)}`, {
         method: 'DELETE',
-        headers: ADMIN_AUTH_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
       }).catch(() => {});
     }
     syncJobsState(storage.getJobs());
@@ -856,7 +844,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
     storage.verifyJob(job.id, next, adminName);
     await fetch(`/api/jobs/${encodeURIComponent(job.id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', ...ADMIN_AUTH_HEADERS },
+      headers: getSuperAdminAuthHeaders(),
       body: JSON.stringify({
         adminApproved: next,
         verifiedBy: next ? adminName : undefined,
@@ -908,11 +896,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
 
     await fetch(`/api/riders/${encodeURIComponent(rider.id)}/preferences`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-actor-name': adminName,
-        ...ADMIN_AUTH_HEADERS,
-      },
+      headers: getSuperAdminAuthHeaders({ 'x-actor-name': adminName }),
       body: JSON.stringify(updates),
     }).catch(() => {});
   };
@@ -1639,7 +1623,7 @@ export const AdminJobSmsHub: React.FC<AdminJobSmsHubProps> = ({
                               storage.deleteJob(job.id);
                               fetch(`/api/jobs/${encodeURIComponent(job.id)}`, {
                                 method: 'DELETE',
-                                headers: ADMIN_AUTH_HEADERS,
+                                headers: getSuperAdminAuthHeaders(),
                               }).catch(() => {});
                               syncJobsState(storage.getJobs());
                             }

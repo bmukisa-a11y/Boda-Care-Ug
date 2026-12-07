@@ -21,13 +21,7 @@ import type {
   WelcomeNotificationRecord,
   WelcomeSettingsConfig,
 } from '../../types';
-
-const ADMIN_HEADERS = {
-  'Content-Type': 'application/json',
-  'x-admin-id': 'admin-founder-mukisa',
-  'x-admin-role': 'super_admin',
-  'x-actor-name': 'Brian Mukisa (Super Admin)',
-};
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 
 const TEMPLATE_TOKENS = ['{{name}}', '{{category}}', '{{registrationDate}}', '{{brandName}}', '{{memberId}}', '{{location}}'];
 
@@ -59,7 +53,7 @@ export const AdminWelcomeMessages: React.FC = () => {
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     try {
-      const resp = await fetch('/api/welcome/dashboard', { headers: ADMIN_HEADERS });
+      const resp = await fetch('/api/welcome/dashboard', { headers: getSuperAdminAuthHeaders() });
       const contentType = resp.headers.get('content-type') || '';
       if (!resp.ok || !contentType.includes('application/json')) {
         throw new Error('Backend unreachable');
@@ -100,7 +94,7 @@ export const AdminWelcomeMessages: React.FC = () => {
     try {
       const resp = await fetch('/api/welcome/settings', {
         method: 'PUT',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify(settingsForm),
       });
       const contentType = resp.headers.get('content-type') || '';
@@ -135,7 +129,7 @@ export const AdminWelcomeMessages: React.FC = () => {
     try {
       const resp = await fetch('/api/welcome/resend', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify({
           recipientId: targetId,
           accountCategory: targetCategory,
@@ -161,7 +155,7 @@ export const AdminWelcomeMessages: React.FC = () => {
     try {
       const resp = await fetch('/api/welcome/retry', {
         method: 'POST',
-        headers: ADMIN_HEADERS,
+        headers: getSuperAdminAuthHeaders(),
         body: JSON.stringify(recordIds ? { recordIds } : {}),
       });
       const contentType = resp.headers.get('content-type') || '';

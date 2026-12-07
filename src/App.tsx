@@ -7,6 +7,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { UserRole, SubscriptionTier } from './types';
 import { Language } from './lib/i18n';
 import { storage } from './lib/storage';
+import { isSuperAdminUnlocked, subscribeSuperAdminSession } from './lib/superAdminSession';
 import { Header } from './components/common/Header';
 import { BottomNav } from './components/common/BottomNav';
 import { SOSModal } from './components/common/SOSModal';
@@ -38,20 +39,19 @@ const ALLOWED_TABS = new Set([
   'wallet',
   'stage',
   'admin',
+  'control_center',
 ]);
 
 export default function App() {
   const { canPromptInstall, isInstalled, isAndroid, isIOS, promptInstall } = usePWAInstall();
   const isBrowserOnline = useOnlineStatus();
 
+  const [isSuperAdminAuthed, setIsSuperAdminAuthed] = useState<boolean>(() => isSuperAdminUnlocked());
+
   const [currentRole, setCurrentRole] = useState<UserRole>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const sec = params.get('section');
       const tabParam = params.get('tab');
-      if (sec === 'daily_discovered_jobs' || sec === 'welcome_messages' || sec === 'external_config' || tabParam === 'admin') {
-        return 'super_admin';
-      }
       if (tabParam === 'passenger') {
         return 'passenger';
       }
@@ -62,6 +62,7 @@ export default function App() {
   const [adminInitialSection, setAdminInitialSection] = useState<string | undefined>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'control_center') return 'system_reset';
       return params.get('section') || undefined;
     }
     return undefined;
@@ -80,6 +81,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('jobId')) return 'jobs';
       const sec = params.get('section');
+      if (sec === 'system_reset') return 'control_center';
       if (sec === 'daily_discovered_jobs' || sec === 'welcome_messages' || sec === 'external_config') {
         return 'admin';
       }
@@ -116,6 +118,11 @@ export default function App() {
   const [showHelpSupport, setShowHelpSupport] = useState(false);
   const [showLegal, setShowLegal] = useState(false);
   const [showInstall, setShowInstall] = useState(false);
+  const [authInitialRole, setAuthInitialRole] = useState<UserRole | undefined>(undefined);
+  const [pendingAdminTarget, setPendingAdminTarget] = useState<{
+    tab: 'control_center' | 'admin';
+    section?: string;
+  } | null>(null);
   const [showAuth, setShowAuth] = useState(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -174,6 +181,30 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, []);
+
+  const openSuperAdminAuth = useCallback(
+    (targetTab: 'control_center' | 'admin' = 'control_center', section?: string) => {
+      setPendingAdminTarget({ tab: targetTab, section });
+      setAuthInitialRole('super_admin');
+      setShowAuth(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const handleSessionChange = () => {
+      const unlocked = isSuperAdminUnlocked();
+      setIsSuperAdminAuthed(unlocked);
+      if (!unlocked) {
+        setCurrentRole((prev) => (prev === 'super_admin' ? 'rider' : prev));
+        if (activeTabRef.current === 'control_center' || activeTabRef.current === 'admin') {
+          navigateToTab('landing', false);
+        }
+      }
+    };
+    const unsub = subscribeSuperAdminSession(handleSessionChange);
+    return unsub;
+  }, [navigateToTab]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -235,13 +266,28 @@ export default function App() {
       navigateToTab('jobs');
       return;
     }
-    if (target.startsWith('admin?')) {
+    if (target === 'control_center') {
+      if (!isSuperAdminUnlocked()) {
+        openSuperAdminAuth('control_center', 'system_reset');
+        return;
+      }
+      setCurrentRole('super_admin');
+      setAdminInitialSection('system_reset');
+      navigateToTab('control_center');
+      return;
+    }
+    if (target === 'admin' || target.startsWith('admin?')) {
       const qIndex = target.indexOf('?');
-      const params = new URLSearchParams(target.slice(qIndex + 1));
-      const sec = params.get('section') || undefined;
+      const params = qIndex >= 0 ? new URLSearchParams(target.slice(qIndex + 1)) : null;
+      const sec = params?.get('section') || undefined;
+      const nextTab = sec === 'system_reset' ? 'control_center' : 'admin';
+      if (!isSuperAdminUnlocked()) {
+        openSuperAdminAuth(nextTab, sec);
+        return;
+      }
       setCurrentRole('super_admin');
       setAdminInitialSection(sec);
-      navigateToTab('admin');
+      navigateToTab(nextTab);
       return;
     }
     if (target !== 'jobs') {
@@ -303,6 +349,16 @@ export default function App() {
 
   // Handle Role Change
   const handleRoleChange = (role: UserRole) => {
+    if (role === 'super_admin') {
+      if (!isSuperAdminUnlocked()) {
+        openSuperAdminAuth('control_center', 'system_reset');
+        return;
+      }
+      setCurrentRole('super_admin');
+      setAdminInitialSection('system_reset');
+      navigateToTab('control_center');
+      return;
+    }
     setCurrentRole(role);
     if (role === 'rider') navigateToTab('rider');
     else if (role === 'passenger') navigateToTab('passenger');
@@ -310,7 +366,6 @@ export default function App() {
     else if (role === 'mechanic') navigateToTab('repairs');
     else if (role === 'station_operator') navigateToTab('swaps');
     else if (role === 'employer') navigateToTab('jobs');
-    else if (role === 'super_admin') navigateToTab('admin');
   };
 
   // Sync offline queue
@@ -340,6 +395,7 @@ export default function App() {
       {/* Universal Top Bar */}
       <Header
         currentRole={currentRole}
+        isSuperAdminAuthed={isSuperAdminAuthed}
         onRoleChange={handleRoleChange}
         lang={lang}
         onLangToggle={handleLangToggle}
@@ -352,7 +408,10 @@ export default function App() {
         onSync={handleSyncQueue}
         activeTab={activeTab}
         onTabChange={handleNavigateTab}
-        onOpenAuth={() => setShowAuth(true)}
+        onOpenAuth={() => {
+          setAuthInitialRole(undefined);
+          setShowAuth(true);
+        }}
         onOpenNotifications={() => setShowNotifications(true)}
         unreadNotificationsCount={unreadNotificationsCount}
         onOpenSupport={() => setShowHelpSupport(true)}
@@ -443,8 +502,24 @@ export default function App() {
 
         {activeTab === 'stage' && <StageLeaderDashboard key={`stage-${directoryVersion}`} lang={lang} />}
 
+        {activeTab === 'control_center' && (
+          <SuperAdminDashboard
+            key="control-center"
+            currentRole={isSuperAdminAuthed && currentRole === 'super_admin' ? 'super_admin' : 'rider'}
+            lang={lang}
+            initialSection="system_reset"
+            onRequestAdminLogin={() => openSuperAdminAuth('control_center', 'system_reset')}
+          />
+        )}
+
         {activeTab === 'admin' && (
-          <SuperAdminDashboard currentRole={currentRole} lang={lang} initialSection={adminInitialSection} />
+          <SuperAdminDashboard
+            key="admin-portal"
+            currentRole={isSuperAdminAuthed && currentRole === 'super_admin' ? 'super_admin' : 'rider'}
+            lang={lang}
+            initialSection={adminInitialSection}
+            onRequestAdminLogin={() => openSuperAdminAuth('admin', adminInitialSection)}
+          />
         )}
       </main>
 
@@ -491,6 +566,7 @@ export default function App() {
         activeTab={activeTab}
         onTabChange={handleNavigateTab}
         currentRole={currentRole}
+        isSuperAdminAuthed={isSuperAdminAuthed}
         lang={lang}
       />
 
@@ -515,10 +591,27 @@ export default function App() {
       {/* Phone OTP Login & Registration Modal */}
       <AuthModal
         isOpen={showAuth}
-        onClose={() => setShowAuth(false)}
+        onClose={() => {
+          setShowAuth(false);
+          setAuthInitialRole(undefined);
+        }}
         lang={lang}
         initialInviteCode={inviteCodeFromUrl}
+        initialRole={authInitialRole}
         onLoginSuccess={(role) => {
+          if (role === 'super_admin') {
+            setCurrentRole('super_admin');
+            setIsSuperAdminAuthed(true);
+            const targetTab = pendingAdminTarget?.tab || 'control_center';
+            const targetSec =
+              pendingAdminTarget?.section ??
+              (targetTab === 'control_center' ? 'system_reset' : adminInitialSection);
+            setAdminInitialSection(targetSec);
+            setPendingAdminTarget(null);
+            setAuthInitialRole(undefined);
+            navigateToTab(targetTab);
+            return;
+          }
           handleRoleChange(role);
         }}
       />

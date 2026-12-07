@@ -17,10 +17,18 @@ function normalizeNetlifyEvent(event: unknown): unknown {
   if (!event || typeof event !== 'object') return event;
   const ev = { ...(event as Record<string, unknown>) };
   const rawUrl = typeof ev.rawUrl === 'string' ? ev.rawUrl : '';
+  const rawPath = typeof ev.rawPath === 'string' ? ev.rawPath : '';
   const currentPath = typeof ev.path === 'string' ? ev.path : '';
 
+  if ((!currentPath || currentPath === '/.netlify/functions/api' || currentPath === '/.netlify/functions/api/') && rawPath) {
+    if (rawPath.startsWith('/api') || rawPath.startsWith('/.netlify/functions/api')) {
+      ev.path = rawPath;
+    }
+  }
+
+  const nextPath = typeof ev.path === 'string' ? ev.path : '';
   if (
-    (!currentPath || currentPath === '/.netlify/functions/api' || currentPath === '/.netlify/functions/api/') &&
+    (!nextPath || nextPath === '/.netlify/functions/api' || nextPath === '/.netlify/functions/api/') &&
     rawUrl
   ) {
     try {
@@ -47,6 +55,19 @@ export const handler = async (event: unknown, context: unknown) => {
       normalizedEvent as Parameters<ServerlessHandler>[0],
       context as Parameters<ServerlessHandler>[1]
     );
+    if (!result || typeof result !== 'object') {
+      return {
+        statusCode: 500,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+        body: JSON.stringify({
+          error: 'Netlify API handler returned an empty response.',
+          source: 'netlify-function-api',
+        }),
+      };
+    }
     return result;
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Netlify API invocation failed.';

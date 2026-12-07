@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Phone,
   Shield,
@@ -17,9 +17,12 @@ import {
   Copy,
   Check,
   AlertCircle,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { PassengerProfile, RiderProfile, UserRole, User as UserType } from '../../types';
 import { storage, OFFICIAL_PAYMENT_DETAILS, safeCopyToClipboard } from '../../lib/storage';
+import { setSuperAdminSession } from '../../lib/superAdminSession';
 import { translations, Language } from '../../lib/i18n';
 
 interface AuthModalProps {
@@ -28,6 +31,7 @@ interface AuthModalProps {
   lang: Language;
   onLoginSuccess: (role: UserRole, name: string, phone: string) => void;
   initialInviteCode?: string;
+  initialRole?: UserRole;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
@@ -36,6 +40,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   lang,
   onLoginSuccess,
   initialInviteCode,
+  initialRole,
 }) => {
   const t = translations[lang];
 
@@ -45,10 +50,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Sign In states
   const [signInIdentifier, setSignInIdentifier] = useState('0774912304');
   const [signInPassword, setSignInPassword] = useState('123456');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
   const [step, setStep] = useState<'credentials' | 'otp'>('credentials');
   const [generatedOtp, setGeneratedOtp] = useState('123456');
   const [enteredOtp, setEnteredOtp] = useState('123456');
-  const [selectedRole, setSelectedRole] = useState<UserRole>('rider');
+  const [selectedRole, setSelectedRole] = useState<UserRole>(initialRole || 'rider');
+  const [superAdminStatus, setSuperAdminStatus] = useState<{
+    configured: boolean;
+    requiresSetup: boolean;
+    source: string;
+  } | null>(null);
+  const [superAdminStatusLoading, setSuperAdminStatusLoading] = useState(false);
 
   // Register states
   const [regFullName, setRegFullName] = useState('');
@@ -64,6 +77,57 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [verifiedSignIn, setVerifiedSignIn] = useState<{ role: UserRole; name: string; phone: string } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setAuthError(null);
+    setStep('credentials');
+    if (initialRole === 'super_admin') {
+      setAuthMode('signin');
+      setSelectedRole('super_admin');
+      setSignInIdentifier('bmukisa@bodawerk.co.ug');
+      setSignInPassword('');
+      setConfirmPasscode('');
+    } else if (initialRole) {
+      setSelectedRole(initialRole);
+    }
+  }, [isOpen, initialRole]);
+
+  const fetchSuperAdminStatus = async () => {
+    setSuperAdminStatusLoading(true);
+    try {
+      const resp = await fetch('/api/auth/super-admin/status', {
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      const rawText = await resp.text();
+      const trimmed = rawText.trim();
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html') || trimmed.startsWith('<')) {
+        throw new Error(`Authentication API returned HTML (HTTP ${resp.status}). Verify Netlify Functions routing.`);
+      }
+      const data = trimmed ? JSON.parse(trimmed) : {};
+      if (!resp.ok) {
+        throw new Error(data.error || `Credential status check failed (HTTP ${resp.status}).`);
+      }
+      setSuperAdminStatus({
+        configured: Boolean(data.configured),
+        requiresSetup: Boolean(data.requiresSetup),
+        source: String(data.source || 'unconfigured'),
+      });
+      setAuthError(null);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to check Super Admin authentication status.');
+    } finally {
+      setSuperAdminStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isOpen && authMode === 'signin' && selectedRole === 'super_admin') {
+      void fetchSuperAdminStatus();
+    }
+  }, [isOpen, authMode, selectedRole]);
 
   const handleCopyPaymentNumber = (num: string, network: string) => {
     safeCopyToClipboard(num);
@@ -122,8 +186,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const handleQuickLogin = async (acc: (typeof quickAccounts)[0]) => {
     setAuthError(null);
     if (acc.role === 'super_admin') {
-      onLoginSuccess(acc.role, acc.name, acc.phone);
-      onClose();
+      setAuthMode('signin');
+      setStep('credentials');
+      setSelectedRole('super_admin');
+      setSignInIdentifier('bmukisa@bodawerk.co.ug');
+      setSignInPassword('');
+      setConfirmPasscode('');
       return;
     }
 
@@ -159,8 +227,88 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setAuthError(null);
     setIsSigningIn(true);
+    const isEmail = signInIdentifier.includes('@');
+
+    if (selectedRole === 'super_admin') {
+      try {
+        const isSetup = Boolean(superAdminStatus?.requiresSetup);
+        if (isSetup && signInPassword.trim() !== confirmPasscode.trim()) {
+          setAuthError('Passcode confirmation does not match.');
+          return;
+        }
+        const resp = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            identifier: signInIdentifier.trim(),
+            phone: isEmail ? undefined : signInIdentifier.trim(),
+            email: isEmail ? signInIdentifier.trim() : undefined,
+            passcode: signInPassword,
+            confirmPasscode: isSetup ? confirmPasscode : undefined,
+            setupPasscode: isSetup,
+            role: 'super_admin',
+          }),
+        });
+
+        const rawText = await resp.text();
+        const trimmed = rawText.trim();
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('text/html') || trimmed.startsWith('<')) {
+          throw new Error(
+            `Authentication endpoint returned HTML (HTTP ${resp.status}). Verify Netlify Functions and /api/* routing.`
+          );
+        }
+        const data = (trimmed ? JSON.parse(trimmed) : {}) as {
+          error?: string;
+          requiresSetup?: boolean;
+          token?: string;
+          expiresAt?: string;
+          fullName?: string;
+          phone?: string;
+          email?: string;
+          admin?: {
+            id: string;
+            fullName: string;
+            email: string;
+            phone: string;
+            role: 'super_admin';
+          };
+        };
+
+        if (!resp.ok) {
+          if (data.requiresSetup) {
+            await fetchSuperAdminStatus();
+          }
+          setAuthError(data.error || `Super Admin authentication failed (HTTP ${resp.status}).`);
+          return;
+        }
+
+        if (!data.token || !data.expiresAt) {
+          setAuthError('Authentication succeeded without a valid session token. Check SESSION_SECRET configuration.');
+          return;
+        }
+
+        const adminMeta = data.admin || {
+          id: 'admin-founder-mukisa',
+          fullName: data.fullName || 'Brian Mukisa (Founder)',
+          email: data.email || 'bmukisa@bodawerk.co.ug',
+          phone: data.phone || '+256 772 100 240',
+          role: 'super_admin' as const,
+        };
+        setSuperAdminSession(data.token, data.expiresAt, adminMeta);
+        setSignInPassword('');
+        setConfirmPasscode('');
+        onLoginSuccess('super_admin', adminMeta.fullName, adminMeta.phone);
+        onClose();
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Unable to reach Super Admin authentication server.');
+      } finally {
+        setIsSigningIn(false);
+      }
+      return;
+    }
+
     try {
-      const isEmail = signInIdentifier.includes('@');
       const resp = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -202,6 +350,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleVerifyOtp = (e: React.FormEvent) => {
     e.preventDefault();
+    if (selectedRole === 'super_admin') {
+      setStep('credentials');
+      return;
+    }
     if (verifiedSignIn) {
       onLoginSuccess(verifiedSignIn.role, verifiedSignIn.name, verifiedSignIn.phone);
       onClose();
@@ -212,10 +364,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       ? signInIdentifier
       : `+256 ${signInIdentifier.replace(/^0/, '')}`;
 
-    const displayName =
-      selectedRole === 'super_admin'
-        ? 'Brian Mukisa (Founder)'
-        : liveRiders[0]?.fullName || 'BodaCare Member';
+    const displayName = liveRiders[0]?.fullName || 'BodaCare Member';
 
     onLoginSuccess(selectedRole, displayName, formattedPhone);
     onClose();
@@ -386,7 +535,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </label>
                     <select
                       value={selectedRole}
-                      onChange={(e) => setSelectedRole(e.target.value as UserRole)}
+                      onChange={(e) => {
+                        const nextRole = e.target.value as UserRole;
+                        setSelectedRole(nextRole);
+                        setAuthError(null);
+                        if (nextRole === 'super_admin') {
+                          setSignInIdentifier('bmukisa@bodawerk.co.ug');
+                          setSignInPassword('');
+                          setConfirmPasscode('');
+                        } else if (signInIdentifier === 'bmukisa@bodawerk.co.ug') {
+                          setSignInIdentifier('0774912304');
+                          setSignInPassword('123456');
+                        }
+                      }}
                       className="w-full text-xs p-2.5 border border-slate-300 rounded-xl bg-slate-50 focus:ring-2 focus:ring-amber-400 focus:outline-none cursor-pointer"
                     >
                       <option value="super_admin">Founder & Super Administrator (Brian Mukisa)</option>
@@ -397,9 +558,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     </select>
                   </div>
 
+                  {selectedRole === 'super_admin' && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold flex items-center gap-1.5">
+                          <KeyRound className="w-3.5 h-3.5 text-amber-700" />
+                          Verified Super Admin Authentication
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-amber-200 text-[10px] font-bold text-slate-700">
+                          {superAdminStatusLoading
+                            ? 'Checking...'
+                            : superAdminStatus?.requiresSetup
+                            ? 'Setup Passcode'
+                            : superAdminStatus?.source === 'env'
+                            ? 'Env Passcode Active'
+                            : 'Encrypted DB Passcode'}
+                        </span>
+                      </div>
+                      <p className="text-amber-900">
+                        {superAdminStatus?.requiresSetup
+                          ? 'First-time setup: Create your private Super Admin security passcode (min 6 characters) to unlock the Admin Control Center.'
+                          : 'Sign in with Brian Mukisa’s Super Admin email or phone and private security passcode to unlock the Admin Control Center.'}
+                      </p>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phone Number or Founder Email:
+                      {selectedRole === 'super_admin'
+                        ? 'Super Admin Email or Phone:'
+                        : 'Phone Number or Founder Email:'}
                     </label>
                     <div className="relative">
                       <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -408,7 +596,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         required
                         value={signInIdentifier}
                         onChange={(e) => setSignInIdentifier(e.target.value)}
-                        placeholder="0774 912 304 or bmukisa@bodawerk.co.ug"
+                        placeholder={
+                          selectedRole === 'super_admin'
+                            ? 'bmukisa@bodawerk.co.ug or +256 772 100 240'
+                            : '0774 912 304 or bmukisa@bodawerk.co.ug'
+                        }
                         className="w-full text-xs pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-amber-400 focus:outline-none"
                       />
                     </div>
@@ -416,28 +608,83 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Security Password or PIN:
+                      {selectedRole === 'super_admin'
+                        ? superAdminStatus?.requiresSetup
+                          ? 'Create Super Admin Passcode (min 6 chars):'
+                          : 'Super Admin Security Passcode:'
+                        : 'Security Password or PIN:'}
                     </label>
                     <div className="relative">
                       <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
-                        type="password"
+                        type={showPasscode ? 'text' : 'password'}
                         required
+                        minLength={selectedRole === 'super_admin' ? 6 : undefined}
+                        autoComplete={
+                          selectedRole === 'super_admin'
+                            ? superAdminStatus?.requiresSetup
+                              ? 'new-password'
+                              : 'current-password'
+                            : 'off'
+                        }
                         value={signInPassword}
                         onChange={(e) => setSignInPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full text-xs pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-amber-400 focus:outline-none"
+                        placeholder={selectedRole === 'super_admin' ? 'Enter Super Admin passcode' : '••••••••'}
+                        className="w-full text-xs pl-9 pr-9 py-2.5 border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-amber-400 focus:outline-none"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPasscode((v) => !v)}
+                        aria-label={showPasscode ? 'Hide passcode' : 'Show passcode'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
                     </div>
                   </div>
+
+                  {selectedRole === 'super_admin' && superAdminStatus?.requiresSetup && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Confirm Super Admin Security Passcode:
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type={showPasscode ? 'text' : 'password'}
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={confirmPasscode}
+                          onChange={(e) => setConfirmPasscode(e.target.value)}
+                          placeholder="Re-enter security passcode"
+                          className="w-full text-xs pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl font-mono focus:ring-2 focus:ring-amber-400 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="submit"
                     disabled={isSigningIn}
                     className="w-full py-2.5 bg-[#0B192C] hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs rounded-xl shadow transition-colors flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Smartphone className="w-4 h-4 text-amber-400" />
-                    <span>{isSigningIn ? 'Checking Account...' : 'Proceed to OTP Verification'}</span>
+                    {selectedRole === 'super_admin' ? (
+                      <ShieldCheck className="w-4 h-4 text-amber-400" />
+                    ) : (
+                      <Smartphone className="w-4 h-4 text-amber-400" />
+                    )}
+                    <span>
+                      {isSigningIn
+                        ? selectedRole === 'super_admin'
+                          ? 'Verifying Super Admin Credentials...'
+                          : 'Checking Account...'
+                        : selectedRole === 'super_admin'
+                        ? superAdminStatus?.requiresSetup
+                          ? 'Save Passcode & Open Admin Control Center'
+                          : 'Sign In & Open Admin Control Center'
+                        : 'Proceed to OTP Verification'}
+                    </span>
                   </button>
 
                   {/* Quick One-Click Demo Role Accounts */}

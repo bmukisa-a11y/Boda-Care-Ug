@@ -20,6 +20,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { storage } from '../../lib/storage';
+import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 import { formatUgx, translations, Language } from '../../lib/i18n';
 
 interface FounderDashboardTabProps {
@@ -64,7 +65,7 @@ export const FounderDashboardTab: React.FC<FounderDashboardTabProps> = ({
 
   const loadAnalytics = React.useCallback(() => {
     fetch('/api/admin/analytics', {
-      headers: { 'x-admin-role': 'super_admin', 'x-admin-id': 'admin-founder-mukisa' },
+      headers: getSuperAdminAuthHeaders(),
       cache: 'no-store',
     })
       .then((r) => (r.ok ? r.json() : null))

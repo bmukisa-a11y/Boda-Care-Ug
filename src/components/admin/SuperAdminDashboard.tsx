@@ -49,6 +49,7 @@ import {
   UserRole,
 } from '../../types';
 import { storage, INITIAL_PLANS } from '../../lib/storage';
+import { isSuperAdminUnlocked, subscribeSuperAdminSession } from '../../lib/superAdminSession';
 import { formatUgx, translations, Language } from '../../lib/i18n';
 import { FounderProfileView } from './FounderProfileView';
 import { InvitationsManager } from './InvitationsManager';
@@ -66,14 +67,23 @@ interface SuperAdminDashboardProps {
   lang: Language;
   initialSection?: string;
   currentRole?: UserRole;
+  onRequestAdminLogin?: () => void;
 }
 
 export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   lang,
   initialSection,
   currentRole = 'super_admin',
+  onRequestAdminLogin,
 }) => {
   const t = translations[lang];
+  const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(() => isSuperAdminUnlocked());
+
+  React.useEffect(() => {
+    return subscribeSuperAdminSession(() => {
+      setSessionUnlocked(isSuperAdminUnlocked());
+    });
+  }, []);
 
   const [activeSection, setActiveSection] = useState<
     | 'overview'
@@ -262,7 +272,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     return matchesSearch && matchesStatus;
   });
 
-  if (currentRole !== 'super_admin') {
+  if (currentRole !== 'super_admin' || !sessionUnlocked) {
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="bg-white rounded-2xl border border-rose-300 p-8 text-center space-y-3 shadow-sm">
@@ -271,8 +281,20 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </div>
           <h2 className="text-lg font-extrabold text-slate-900">Super Administrator Access Only</h2>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            The BodaCare Uganda Command Center and App Reset &amp; Member Management controls are restricted exclusively to the authenticated Super Administrator (Brian Mukisa).
+            The BodaCare Uganda Admin Control Center and App Reset &amp; Member Management tools are restricted exclusively to the authenticated Super Administrator (Brian Mukisa).
           </p>
+          {onRequestAdminLogin && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={onRequestAdminLogin}
+                className="px-5 py-2.5 rounded-xl bg-[#0B192C] hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow cursor-pointer"
+              >
+                <Shield className="w-4 h-4 text-amber-400" />
+                <span>Sign In as Super Admin (Brian Mukisa)</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -1024,6 +1046,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       {activeSection === 'system_reset' && (
         <AdminSystemResetHub
           currentRole={currentRole}
+          onRequestAdminLogin={onRequestAdminLogin}
           onDataChanged={() => {
             setRiders(storage.getRiders());
             setStages(storage.getStages());
