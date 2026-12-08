@@ -17,10 +17,10 @@ import { SubscriptionTier, PaymentSubmission } from '../../types';
 import {
   storage,
   INITIAL_PLANS,
-  OFFICIAL_PAYMENT_DETAILS,
   normalizeTransactionId,
   safeCopyToClipboard,
 } from '../../lib/storage';
+import { usePaymentChannels, getChannelAccent } from '../../lib/usePaymentChannels';
 import { formatUgx, Language } from '../../lib/i18n';
 
 interface PaymentModalProps {
@@ -43,9 +43,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   initialPhone,
 }) => {
   const currentRider = storage.getRiders()[0]; // Default Kato Moses or current active rider
+  const activeChannels = usePaymentChannels(true);
 
   const [selectedPlanId, setSelectedPlanId] = useState<SubscriptionTier>(initialPlan);
-  const [network, setNetwork] = useState<'MTN' | 'Airtel'>('MTN');
+  const [network, setNetwork] = useState<string>(() =>
+    activeChannels[0]?.providerName || 'MTN Mobile Money'
+  );
   const [fullName, setFullName] = useState(initialName || currentRider?.fullName || 'Kato Moses');
   const [phone, setPhone] = useState(
     initialPhone || currentRider?.phone?.replace('+256 ', '') || '0774912304'
@@ -66,6 +69,12 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<PaymentSubmission | null>(null);
+
+  React.useEffect(() => {
+    if (activeChannels.length > 0 && !activeChannels.some((ch) => ch.providerName === network)) {
+      setNetwork(activeChannels[0].providerName);
+    }
+  }, [activeChannels, network]);
 
   if (!isOpen) return null;
 
@@ -218,108 +227,83 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 </div>
 
                 <div className="mb-3 text-xs text-slate-300">
-                  Account Name:{' '}
+                  Primary Recipient:{' '}
                   <strong className="text-white text-sm">
-                    {OFFICIAL_PAYMENT_DETAILS.accountName}
+                    {activeChannels[0]?.accountName || 'Mukisa Brian'}
                   </strong>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* MTN MOBILE MONEY */}
-                  <div className="bg-slate-800/90 rounded-xl p-3 border border-amber-400/40 relative">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-5 h-5 rounded bg-amber-400 text-slate-950 font-black text-[10px] flex items-center justify-center">
-                          M
-                        </span>
-                        <span className="text-xs font-bold text-amber-300">
-                          {OFFICIAL_PAYMENT_DETAILS.mtn.provider}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {OFFICIAL_PAYMENT_DETAILS.mtn.dialCode}
-                      </span>
-                    </div>
-
-                    <p className="text-lg font-black text-white font-mono mt-2 tracking-wider">
-                      {OFFICIAL_PAYMENT_DETAILS.mtn.number}
-                    </p>
-                    <p className="text-[11px] text-slate-300">
-                      Name: <strong>{OFFICIAL_PAYMENT_DETAILS.mtn.accountName}</strong>
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopy(OFFICIAL_PAYMENT_DETAILS.mtn.number, 'MTN')
-                      }
-                      className="mt-2.5 w-full py-1.5 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      {copiedNetwork === 'MTN' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-800" />
-                          <span>Copied 0766848865!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy MTN Number</span>
-                        </>
-                      )}
-                    </button>
+                {activeChannels.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-slate-800/80 border border-slate-700 text-xs text-slate-300 text-center">
+                    No active payment channels configured yet. Please check back or contact admin.
                   </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {activeChannels.map((ch) => {
+                      const accent = getChannelAccent(ch);
+                      return (
+                        <div
+                          key={ch.id}
+                          className={`bg-slate-800/90 rounded-xl p-3 border ${accent.darkCardBorder} relative`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`w-5 h-5 rounded ${accent.badgeBg} font-black text-[10px] flex items-center justify-center shrink-0`}
+                              >
+                                {accent.singleChar}
+                              </span>
+                              <span className={`text-xs font-bold ${accent.textAccent} truncate`}>
+                                {ch.providerName}
+                              </span>
+                            </div>
+                            {(ch.dialCode || ch.bankName) && (
+                              <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                                {ch.dialCode || ch.bankName}
+                              </span>
+                            )}
+                          </div>
 
-                  {/* AIRTEL MONEY */}
-                  <div className="bg-slate-800/90 rounded-xl p-3 border border-rose-500/40 relative">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-5 h-5 rounded bg-rose-600 text-white font-black text-[10px] flex items-center justify-center">
-                          A
-                        </span>
-                        <span className="text-xs font-bold text-rose-300">
-                          {OFFICIAL_PAYMENT_DETAILS.airtel.provider}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {OFFICIAL_PAYMENT_DETAILS.airtel.dialCode}
-                      </span>
-                    </div>
+                          <p className="text-lg font-black text-white font-mono mt-2 tracking-wider break-all">
+                            {ch.accountNumber}
+                          </p>
+                          <p className="text-[11px] text-slate-300">
+                            Name: <strong>{ch.accountName}</strong>
+                            {ch.bankName ? ` · ${ch.bankName}` : ''}
+                          </p>
+                          {ch.instructions && (
+                            <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                              {ch.instructions}
+                            </p>
+                          )}
 
-                    <p className="text-lg font-black text-white font-mono mt-2 tracking-wider">
-                      {OFFICIAL_PAYMENT_DETAILS.airtel.number}
-                    </p>
-                    <p className="text-[11px] text-slate-300">
-                      Name: <strong>{OFFICIAL_PAYMENT_DETAILS.airtel.accountName}</strong>
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopy(OFFICIAL_PAYMENT_DETAILS.airtel.number, 'Airtel')
-                      }
-                      className="mt-2.5 w-full py-1.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      {copiedNetwork === 'Airtel' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Copied 0731931455!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy Airtel Number</span>
-                        </>
-                      )}
-                    </button>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(ch.accountNumber, ch.id)}
+                            className={`mt-2.5 w-full py-1.5 px-3 rounded-lg ${accent.buttonClass} text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer`}
+                          >
+                            {copiedNetwork === ch.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Copied {ch.accountNumber}!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy {accent.shortLabel} Number</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
+                )}
 
                 <div className="mt-3 bg-slate-950/50 p-2.5 rounded-lg border border-slate-800 text-[11px] text-slate-300 flex items-start gap-2">
                   <Smartphone className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <span>
-                    Send mobile money directly to <strong>Mukisa Brian</strong>, copy the
-                    Transaction ID from your SMS confirmation message, and submit it below for
-                    instant verification.
+                    Send payment directly using any active channel above, copy the Transaction ID or bank reference from your confirmation receipt, and submit it below for verification.
                   </span>
                 </div>
               </div>
@@ -354,62 +338,48 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </div>
                 </div>
 
-                {/* 2. Payment Network Selection */}
-                {currentPlan.priceUgx > 0 && (
+                {/* 2. Payment Channel / Network Selection */}
+                {currentPlan.priceUgx > 0 && activeChannels.length > 0 && (
                   <div>
                     <label className="block text-xs font-bold text-slate-800 mb-1.5 uppercase tracking-wide">
-                      2. Payment Network Used
+                      2. Payment Channel Used
                     </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setNetwork('MTN')}
-                        className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
-                          network === 'MTN'
-                            ? 'border-amber-500 bg-amber-50/70 ring-2 ring-amber-400'
-                            : 'border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="w-7 h-7 rounded-lg bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center">
-                            MTN
-                          </span>
-                          <div className="text-left">
-                            <span className="text-xs font-bold text-slate-900 block">
-                              MTN Mobile Money
-                            </span>
-                            <span className="text-[10px] text-slate-500">0766848865</span>
-                          </div>
-                        </div>
-                        {network === 'MTN' && (
-                          <CheckCircle2 className="w-4 h-4 text-amber-600" />
-                        )}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setNetwork('Airtel')}
-                        className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
-                          network === 'Airtel'
-                            ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-500'
-                            : 'border-slate-200 hover:border-slate-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="w-7 h-7 rounded-lg bg-rose-600 text-white font-black text-xs flex items-center justify-center">
-                            AIR
-                          </span>
-                          <div className="text-left">
-                            <span className="text-xs font-bold text-slate-900 block">
-                              Airtel Money
-                            </span>
-                            <span className="text-[10px] text-slate-500">0731931455</span>
-                          </div>
-                        </div>
-                        {network === 'Airtel' && (
-                          <CheckCircle2 className="w-4 h-4 text-rose-600" />
-                        )}
-                      </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {activeChannels.map((ch) => {
+                        const accent = getChannelAccent(ch);
+                        const isSelected = network === ch.providerName;
+                        return (
+                          <button
+                            key={ch.id}
+                            type="button"
+                            onClick={() => setNetwork(ch.providerName)}
+                            className={`p-3 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+                              isSelected
+                                ? accent.ringActive
+                                : 'border-slate-200 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-7 h-7 rounded-lg ${accent.badgeBg} font-black text-xs flex items-center justify-center shrink-0`}
+                              >
+                                {accent.shortLabel}
+                              </span>
+                              <div className="text-left min-w-0">
+                                <span className="text-xs font-bold text-slate-900 block truncate">
+                                  {ch.providerName}
+                                </span>
+                                <span className="text-[10px] text-slate-500 font-mono block truncate">
+                                  {ch.accountNumber}
+                                </span>
+                              </div>
+                            </div>
+                            {isSelected && (
+                              <CheckCircle2 className={`w-4 h-4 ${accent.checkColor} shrink-0`} />
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -622,9 +592,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Telecom Network:</span>
+                  <span className="text-slate-500">Payment Channel:</span>
                   <span className="font-semibold text-slate-800">
-                    {submittedRecord.network} Mobile Money
+                    {submittedRecord.network}
                   </span>
                 </div>
                 <div className="flex justify-between">

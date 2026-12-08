@@ -18,10 +18,10 @@ import {
 import { RiderProfile, PaymentSubmission } from '../../types';
 import {
   storage,
-  OFFICIAL_PAYMENT_DETAILS,
   INITIAL_PLANS,
   safeCopyToClipboard,
 } from '../../lib/storage';
+import { usePaymentChannels, getChannelAccent } from '../../lib/usePaymentChannels';
 import { formatUgx, Language } from '../../lib/i18n';
 
 interface RiderPaymentHubProps {
@@ -38,6 +38,7 @@ export const RiderPaymentHub: React.FC<RiderPaymentHubProps> = ({
   onRefreshRider,
 }) => {
   const [copiedType, setCopiedType] = useState<string | null>(null);
+  const activeChannels = usePaymentChannels(true);
 
   // Fetch user's payment submissions
   const submissions: PaymentSubmission[] = storage.getUserSubmissions(rider.id);
@@ -280,97 +281,77 @@ export const RiderPaymentHub: React.FC<RiderPaymentHubProps> = ({
         </div>
 
         {/* Numbers Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* MTN */}
-          <div className="p-4 rounded-xl border border-amber-300 bg-amber-50/40 relative">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center shadow-sm">
-                  MTN
-                </span>
-                <span className="text-xs font-bold text-slate-900">
-                  {OFFICIAL_PAYMENT_DETAILS.mtn.provider}
-                </span>
-              </div>
-              <span className="text-[10px] font-mono bg-amber-200 text-amber-900 px-2 py-0.5 rounded font-bold">
-                Dial *165#
-              </span>
-            </div>
-
-            <div className="mt-3">
-              <span className="text-slate-500 text-[11px] block">Payment Number:</span>
-              <span className="text-xl font-mono font-black text-slate-900 tracking-wider">
-                {OFFICIAL_PAYMENT_DETAILS.mtn.number}
-              </span>
-              <span className="text-xs text-slate-600 block mt-0.5">
-                Account Name: <strong>{OFFICIAL_PAYMENT_DETAILS.accountName}</strong>
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleCopy(OFFICIAL_PAYMENT_DETAILS.mtn.number, 'MTN')}
-              className="mt-3 w-full py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              {copiedType === 'MTN' ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-800" />
-                  <span>Copied 0766848865!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy MTN Number</span>
-                </>
-              )}
-            </button>
+        {activeChannels.length === 0 ? (
+          <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-600 text-center">
+            No active payment channels configured yet. Please contact administration for payment instructions.
           </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {activeChannels.map((ch) => {
+              const accent = getChannelAccent(ch);
+              return (
+                <div
+                  key={ch.id}
+                  className={`p-4 rounded-xl border ${accent.lightCardBorder} ${accent.cardBg} relative`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-lg ${accent.badgeBg} font-black text-xs flex items-center justify-center shadow-sm shrink-0`}
+                      >
+                        {accent.shortLabel}
+                      </span>
+                      <span className="text-xs font-bold text-slate-900 truncate">
+                        {ch.providerName}
+                      </span>
+                    </div>
+                    {(ch.dialCode || ch.bankName) && (
+                      <span className="text-[10px] font-mono bg-white/80 text-slate-800 px-2 py-0.5 rounded font-bold border border-slate-200 shrink-0">
+                        {ch.dialCode ? `Dial ${ch.dialCode}` : ch.bankName}
+                      </span>
+                    )}
+                  </div>
 
-          {/* Airtel */}
-          <div className="p-4 rounded-xl border border-rose-300 bg-rose-50/40 relative">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-lg bg-rose-600 text-white font-black text-xs flex items-center justify-center shadow-sm">
-                  AIR
-                </span>
-                <span className="text-xs font-bold text-slate-900">
-                  {OFFICIAL_PAYMENT_DETAILS.airtel.provider}
-                </span>
-              </div>
-              <span className="text-[10px] font-mono bg-rose-200 text-rose-900 px-2 py-0.5 rounded font-bold">
-                Dial *185#
-              </span>
-            </div>
+                  <div className="mt-3">
+                    <span className="text-slate-500 text-[11px] block">
+                      {ch.paymentType === 'bank_account' ? 'Account Number:' : 'Payment Number / Account:'}
+                    </span>
+                    <span className="text-xl font-mono font-black text-slate-900 tracking-wider break-all">
+                      {ch.accountNumber}
+                    </span>
+                    <span className="text-xs text-slate-600 block mt-0.5">
+                      Account Name: <strong>{ch.accountName}</strong>
+                      {ch.bankName ? ` · ${ch.bankName}` : ''}
+                    </span>
+                    {ch.instructions && (
+                      <p className="text-[11px] text-slate-600 mt-1.5 leading-snug">
+                        {ch.instructions}
+                      </p>
+                    )}
+                  </div>
 
-            <div className="mt-3">
-              <span className="text-slate-500 text-[11px] block">Payment Number:</span>
-              <span className="text-xl font-mono font-black text-slate-900 tracking-wider">
-                {OFFICIAL_PAYMENT_DETAILS.airtel.number}
-              </span>
-              <span className="text-xs text-slate-600 block mt-0.5">
-                Account Name: <strong>{OFFICIAL_PAYMENT_DETAILS.accountName}</strong>
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => handleCopy(OFFICIAL_PAYMENT_DETAILS.airtel.number, 'Airtel')}
-              className="mt-3 w-full py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              {copiedType === 'Airtel' ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Copied 0731931455!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Airtel Number</span>
-                </>
-              )}
-            </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(ch.accountNumber, ch.id)}
+                    className={`mt-3 w-full py-2 ${accent.buttonClass} text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer`}
+                  >
+                    {copiedType === ch.id ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copied {ch.accountNumber}!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy {accent.shortLabel} Number</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
-        </div>
+        )}
 
         {/* 3 Step Instruction Guide */}
         <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs text-slate-700 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -439,19 +420,21 @@ export const RiderPaymentHub: React.FC<RiderPaymentHubProps> = ({
                   <div className="flex items-center gap-2.5">
                     <span
                       className={`w-6 h-6 rounded-md font-black text-[10px] flex items-center justify-center ${
-                        sub.network === 'MTN'
+                        sub.network.toUpperCase().includes('MTN')
                           ? 'bg-amber-400 text-slate-950'
-                          : 'bg-rose-600 text-white'
+                          : sub.network.toUpperCase().includes('AIRTEL')
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-slate-800 text-white'
                       }`}
                     >
-                      {sub.network === 'MTN' ? 'M' : 'A'}
+                      {(sub.network || 'P').trim().charAt(0).toUpperCase()}
                     </span>
                     <div>
                       <span className="font-mono font-bold text-sm text-slate-900">
                         {sub.normalizedTxId}
                       </span>
                       <span className="ml-2 text-xs text-slate-500">
-                        {sub.planName} · {sub.network} MoMo
+                        {sub.planName} · {sub.network}
                       </span>
                     </div>
                   </div>

@@ -34,7 +34,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   const getTabs = () => {
     if (currentRole === 'super_admin' && isSuperAdminAuthed) {
       return [
-        { id: 'control_center', label: 'Control Center', icon: ShieldAlert },
+        { id: 'control_centre', label: 'Control Centre', icon: ShieldAlert },
         { id: 'admin', label: 'Admin', icon: Shield },
         { id: 'jobs', label: 'Jobs', icon: Briefcase },
         { id: 'swaps', label: 'EV Swaps', icon: Zap },

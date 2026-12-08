@@ -28,6 +28,8 @@ import type {
   JobNotificationDashboardStats,
   NotificationDeliveryRecord,
   PassengerProfile,
+  PaymentChannel,
+  PaymentChannelType,
   PushSubscriptionRecord,
   ResetCategoryId,
   RevokedAccountRecord,
@@ -1135,6 +1137,22 @@ export function getDb(): DbSyncLike {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS payment_channels (
+      id TEXT PRIMARY KEY,
+      provider_name TEXT NOT NULL,
+      payment_type TEXT NOT NULL DEFAULT 'mobile_money',
+      account_name TEXT NOT NULL,
+      account_number TEXT NOT NULL,
+      bank_name TEXT DEFAULT '',
+      dial_code TEXT DEFAULT '',
+      instructions TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
   `);
 
   dbInstance = db;
@@ -1993,6 +2011,59 @@ function seedInitialAndMigrateLegacy(db: DbSyncLike): void {
       updatedAt: nowIso,
     };
     saveDiscoveryScheduleConfig(defaultSchedule);
+  }
+
+  // 5. Seed initial official MTN & Airtel payment channels once (preserves existing numbers until modified by Super Admin)
+  const payChannelsSeeded = db
+    .prepare("SELECT value FROM system_meta WHERE key = 'payment_channels_seeded'")
+    .get() as { value: string } | undefined;
+  const existingPayChannelsCnt = (
+    db.prepare('SELECT COUNT(*) as cnt FROM payment_channels').get() as { cnt: number }
+  ).cnt;
+
+  if (payChannelsSeeded?.value !== '1' && existingPayChannelsCnt === 0) {
+    const initialChannels: PaymentChannel[] = [
+      {
+        id: 'pay-mtn-default',
+        providerName: 'MTN Mobile Money',
+        paymentType: 'mobile_money',
+        accountName: 'Mukisa Brian',
+        accountNumber: '0766848865',
+        dialCode: '*165#',
+        instructions: 'Dial *165#, select Send Money, send to 0766848865 (Mukisa Brian), then copy your SMS Transaction ID.',
+        isActive: true,
+        sortOrder: 1,
+        createdAt: '2025-06-01T08:00:00Z',
+        updatedAt: nowIso,
+      },
+      {
+        id: 'pay-airtel-default',
+        providerName: 'Airtel Money',
+        paymentType: 'mobile_money',
+        accountName: 'Mukisa Brian',
+        accountNumber: '0731931455',
+        dialCode: '*185#',
+        instructions: 'Dial *185#, select Send Money, send to 0731931455 (Mukisa Brian), then copy your SMS Transaction ID.',
+        isActive: true,
+        sortOrder: 2,
+        createdAt: '2025-06-01T08:00:00Z',
+        updatedAt: nowIso,
+      },
+    ];
+    for (const ch of initialChannels) {
+      upsertPaymentChannel(ch);
+    }
+    db.prepare(`
+      INSERT INTO system_meta (key, value, updated_at)
+      VALUES ('payment_channels_seeded', '1', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(nowIso);
+  } else if (existingPayChannelsCnt > 0 && payChannelsSeeded?.value !== '1') {
+    db.prepare(`
+      INSERT INTO system_meta (key, value, updated_at)
+      VALUES ('payment_channels_seeded', '1', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(nowIso);
   }
 }
 
@@ -4783,5 +4854,151 @@ export function getOrPersistVapidKeys(generator: () => { publicKey: string; priv
     source: 'sqlite_generated',
   };
 }
+
+// =========================================================================
+// SUPER ADMIN PAYMENT CHANNELS CRUD (MTN, AIRTEL, BANKS & CUSTOM PROVIDERS)
+// =========================================================================
+
+export function listPaymentChannels(options?: { activeOnly?: boolean }): PaymentChannel[] {
+  const db = getDb();
+  const rows = (options?.activeOnly
+    ? db
+        .prepare(
+          'SELECT data_json FROM payment_channels WHERE is_active = 1 ORDER BY sort_order ASC, created_at ASC'
+        )
+        .all()
+    : db
+        .prepare('SELECT data_json FROM payment_channels ORDER BY sort_order ASC, created_at ASC')
+        .all()) as Array<{ data_json: string }>;
+
+  return rows.map((row) => JSON.parse(row.data_json) as PaymentChannel);
+}
+
+export function getPaymentChannelById(id: string): PaymentChannel | null {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT data_json FROM payment_channels WHERE id = ?')
+    .get(id) as { data_json: string } | undefined;
+  return row ? (JSON.parse(row.data_json) as PaymentChannel) : null;
+}
+
+export function upsertPaymentChannel(input: {
+  id?: string;
+  providerName: string;
+  paymentType: PaymentChannelType;
+  accountName: string;
+  accountNumber: string;
+  bankName?: string;
+  dialCode?: string;
+  instructions?: string;
+  isActive?: boolean;
+  sortOrder?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}): PaymentChannel {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const existing = input.id ? getPaymentChannelById(input.id) : null;
+
+  let nextSortOrder = input.sortOrder;
+  if (nextSortOrder === undefined) {
+    if (existing) {
+      nextSortOrder = existing.sortOrder;
+    } else {
+      const all = listPaymentChannels();
+      const maxOrder = all.reduce((max, item) => Math.max(max, item.sortOrder || 0), 0);
+      nextSortOrder = maxOrder + 1;
+    }
+  }
+
+  const cleanId =
+    (input.id && input.id.trim()) ||
+    `pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const record: PaymentChannel = {
+    id: cleanId,
+    providerName: input.providerName.trim(),
+    paymentType: input.paymentType,
+    accountName: input.accountName.trim(),
+    accountNumber: input.accountNumber.trim(),
+    bankName: input.bankName?.trim() || '',
+    dialCode: input.dialCode?.trim() || '',
+    instructions: input.instructions?.trim() || '',
+    isActive: input.isActive !== undefined ? Boolean(input.isActive) : existing ? existing.isActive : true,
+    sortOrder: Number.isFinite(nextSortOrder) ? Number(nextSortOrder) : 0,
+    createdAt: existing?.createdAt || input.createdAt || nowIso,
+    updatedAt: input.updatedAt || nowIso,
+  };
+
+  db.prepare(`
+    INSERT INTO payment_channels (
+      id, provider_name, payment_type, account_name, account_number,
+      bank_name, dial_code, instructions, is_active, sort_order,
+      created_at, updated_at, data_json
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      provider_name = excluded.provider_name,
+      payment_type = excluded.payment_type,
+      account_name = excluded.account_name,
+      account_number = excluded.account_number,
+      bank_name = excluded.bank_name,
+      dial_code = excluded.dial_code,
+      instructions = excluded.instructions,
+      is_active = excluded.is_active,
+      sort_order = excluded.sort_order,
+      updated_at = excluded.updated_at,
+      data_json = excluded.data_json
+  `).run(
+    record.id,
+    record.providerName,
+    record.paymentType,
+    record.accountName,
+    record.accountNumber,
+    record.bankName || '',
+    record.dialCode || '',
+    record.instructions || '',
+    record.isActive ? 1 : 0,
+    record.sortOrder,
+    record.createdAt,
+    record.updatedAt,
+    JSON.stringify(record)
+  );
+
+  // Mark payment_channels_seeded so manual edits/deletions remain authoritative
+  db.prepare(`
+    INSERT INTO system_meta (key, value, updated_at)
+    VALUES ('payment_channels_seeded', '1', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `).run(nowIso);
+
+  return record;
+}
+
+export function togglePaymentChannelStatus(id: string, isActive: boolean): PaymentChannel | null {
+  const existing = getPaymentChannelById(id);
+  if (!existing) return null;
+  return upsertPaymentChannel({
+    ...existing,
+    isActive: Boolean(isActive),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export function deletePaymentChannel(id: string): boolean {
+  const db = getDb();
+  const nowIso = new Date().toISOString();
+  const res = db.prepare('DELETE FROM payment_channels WHERE id = ?').run(id);
+  if (res.changes > 0) {
+    db.prepare(`
+      INSERT INTO system_meta (key, value, updated_at)
+      VALUES ('payment_channels_seeded', '1', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(nowIso);
+    return true;
+  }
+  return false;
+}
+
 
 

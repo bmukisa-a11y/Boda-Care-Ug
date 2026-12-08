@@ -20,6 +20,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { storage } from '../../lib/storage';
+import { usePaymentChannels, formatPaymentChannelsSummary } from '../../lib/usePaymentChannels';
 import { getSuperAdminAuthHeaders } from '../../lib/superAdminSession';
 import { formatUgx, translations, Language } from '../../lib/i18n';
 
@@ -38,17 +39,18 @@ interface FounderDashboardTabProps {
       | 'repairs'
       | 'finance'
       | 'emergency'
-      | 'system_reset'
       | 'stages'
       | 'schema'
       | 'logs'
       | 'guide'
   ) => void;
+  onOpenControlCentre?: () => void;
 }
 
 export const FounderDashboardTab: React.FC<FounderDashboardTabProps> = ({
   lang,
   onNavigateSection,
+  onOpenControlCentre,
 }) => {
   const _t = translations[lang];
   const [liveTotals, setLiveTotals] = React.useState<{
@@ -115,6 +117,7 @@ export const FounderDashboardTab: React.FC<FounderDashboardTabProps> = ({
   const pendingInvitesCount = invitations.filter((i) => i.status === 'pending').length;
   const activeEmergencies = incidents.filter((i) => i.status === 'active').length;
   const pendingPaymentsCount = storage.getPaymentSubmissions().filter((s) => s.status === 'pending').length;
+  const activeChannels = usePaymentChannels(true);
 
   const totalMonthlyRevenue = transactions
     .filter((tx) => tx.status === 'completed')
@@ -317,7 +320,9 @@ export const FounderDashboardTab: React.FC<FounderDashboardTabProps> = ({
                       </span>
                     )}
                   </p>
-                  <p className="text-[10px] text-slate-600">Review MTN (0766848865) &amp; Airtel (0731931455) submissions</p>
+                  <p className="text-[10px] text-slate-600 truncate max-w-xs sm:max-w-sm">
+                    Review submissions ({formatPaymentChannelsSummary(activeChannels)})
+                  </p>
                 </div>
               </div>
               <ArrowUpRight className="w-4 h-4 text-amber-700" />
@@ -371,21 +376,23 @@ export const FounderDashboardTab: React.FC<FounderDashboardTabProps> = ({
               <ArrowUpRight className="w-4 h-4 text-slate-400" />
             </button>
 
-            <button
-              onClick={() => onNavigateSection('system_reset')}
-              className="w-full p-3 rounded-xl border border-rose-300 bg-rose-50/70 hover:bg-rose-100/70 flex items-center justify-between text-left transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold">
-                  <ShieldAlert className="w-4 h-4" />
+            {onOpenControlCentre && (
+              <button
+                onClick={onOpenControlCentre}
+                className="w-full p-3 rounded-xl border border-rose-300 bg-rose-50/70 hover:bg-rose-100/70 flex items-center justify-between text-left transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-rose-600 text-white flex items-center justify-center font-bold">
+                    <ShieldAlert className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">Admin Control Centre</p>
+                    <p className="text-[10px] text-rose-800">Manage directory records, register clean members &amp; reset data</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-xs font-bold text-slate-900">App Reset &amp; Member Management</p>
-                  <p className="text-[10px] text-rose-800">Clear existing directory or manually register clean member records</p>
-                </div>
-              </div>
-              <ArrowUpRight className="w-4 h-4 text-rose-700" />
-            </button>
+                <ArrowUpRight className="w-4 h-4 text-rose-700" />
+              </button>
+            )}
 
             <button
               onClick={() => onNavigateSection('profile')}

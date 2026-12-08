@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { storage } from './lib/storage';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   registerSW({
@@ -109,8 +110,11 @@ class RootErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
             <div className="pt-4 border-t border-slate-800 text-xs text-slate-400 text-left space-y-1">
               <p className="font-semibold text-slate-300">Direct Support & Administrator:</p>
               <p className="text-slate-300">Mukisa Brian (Founder & Director): <span className="font-mono text-amber-300">+256 772 100 240</span></p>
-              <p>MTN Mobile Money: <span className="font-mono text-slate-200">0766848865</span></p>
-              <p>Airtel Money: <span className="font-mono text-slate-200">0731931455</span></p>
+              {storage.getPaymentChannels(true).map((ch) => (
+                <p key={ch.id}>
+                  {ch.providerName}: <span className="font-mono text-slate-200">{ch.accountNumber}</span>
+                </p>
+              ))}
               <p className="text-[11px] text-slate-500 pt-1">Location: Kikyusa, Luweero District, Uganda</p>
             </div>
 

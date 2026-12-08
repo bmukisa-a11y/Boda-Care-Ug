@@ -77,7 +77,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'passenger', label: 'Book Ride' },
     ...(showAdminNav
       ? [
-          { id: 'control_center', label: 'Admin Control Center' },
+          { id: 'control_centre', label: 'Admin Control Centre' },
           { id: 'admin', label: 'Admin Portal' },
         ]
       : []),

@@ -96,6 +96,11 @@ import {
   listPushSubscriptions,
   deletePushSubscription,
   getOrPersistVapidKeys,
+  listPaymentChannels,
+  getPaymentChannelById,
+  upsertPaymentChannel,
+  togglePaymentChannelStatus,
+  deletePaymentChannel,
 } from './src/db/sqliteDb.ts';
 import {
   analyzeScamAndCompleteness,
@@ -129,6 +134,7 @@ import type {
   MessagingGatewayStatus,
   NotificationDeliveryRecord,
   PassengerProfile,
+  PaymentChannelType,
   RiderProfile,
   SmsCampaignRecord,
   SmsDeliveryStatus,
@@ -1749,7 +1755,7 @@ function requireSuperAdmin(req: AdminRequest, res: Response, next: NextFunction)
     res.status(statusCode).json({
       error:
         verification.reason ||
-        'Unauthorized: Only Brian Mukisa (verified Super Administrator session) may access App Reset & Member Management.',
+        'Unauthorized: Only Brian Mukisa (verified Super Administrator session) may access the Admin Control Centre.',
     });
     return;
   }
@@ -5421,7 +5427,14 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
       stations: listSwapStations(),
       centres: listMaintenanceCentres(),
       jobs: listJobs(),
+      paymentChannels: listPaymentChannels({ activeOnly: true }),
       resetAt: getSystemMeta('membership_reset_at'),
+    });
+  });
+
+  app.get('/api/payment-channels', (_req: Request, res: Response) => {
+    res.json({
+      paymentChannels: listPaymentChannels({ activeOnly: true }),
     });
   });
 
@@ -5561,7 +5574,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
         action: 'SUPER_ADMIN_LOGIN_VERIFIED',
         category: 'security',
         targetLabel: superAdmin.email,
-        details: 'Super Admin signed in via unified login and opened Control Center session.',
+        details: 'Super Admin signed in via unified login and opened Admin Control Centre session.',
       });
       res.json({
         success: true,
@@ -5692,141 +5705,11 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
   });
 
   // =========================================================================
-  // 7. SUPER ADMIN AUTHENTICATION & APP RESET / MEMBER MANAGEMENT API
+  // 7. SUPER ADMIN SESSION & ADMIN CONTROL CENTRE API (SERVER-SIDE RBAC)
   // =========================================================================
   app.get('/api/auth/super-admin/status', (_req: Request, res: Response) => {
     const status = getSuperAdminCredentialStatus();
     res.json(status);
-  });
-
-  app.post('/api/auth/super-admin/claim', (req: Request, res: Response) => {
-    const { identifier, passcode, confirmPasscode } = (req.body || {}) as {
-      identifier?: string;
-      passcode?: string;
-      confirmPasscode?: string;
-    };
-    const credStatus = getSuperAdminCredentialStatus();
-    if (!credStatus.requiresSetup) {
-      res.status(409).json({
-        error: 'Super Admin security passcode is already configured. Please use Unlock instead.',
-      });
-      return;
-    }
-    if (!isBrianMukisaIdentifier(identifier)) {
-      res.status(403).json({
-        error: 'Super Admin claim denied. Enter Brian Mukisa’s verified email (bmukisa@bodawerk.co.ug) or phone (+256 772 100 240).',
-      });
-      return;
-    }
-    const cleanPass = (passcode || '').trim();
-    if (cleanPass.length < 6) {
-      res.status(400).json({ error: 'Security passcode must be at least 6 characters long.' });
-      return;
-    }
-    if (confirmPasscode !== undefined && cleanPass !== confirmPasscode.trim()) {
-      res.status(400).json({ error: 'Passcode confirmation does not match.' });
-      return;
-    }
-
-    try {
-      saveSuperAdminPasscodeHash(cleanPass);
-      const admin = getAdminById('admin-founder-mukisa')!;
-      const signed = signSuperAdminToken(admin);
-      insertAuditLog({
-        actorId: admin.id,
-        actorName: admin.fullName,
-        actorRole: 'super_admin',
-        action: 'SUPER_ADMIN_PASSCODE_CONFIGURED',
-        category: 'security',
-        targetLabel: admin.email,
-        details: 'Initial cryptographic scrypt Super Admin passcode configured and session unlocked.',
-      });
-      res.json({
-        success: true,
-        token: signed.token,
-        expiresAt: signed.expiresAt,
-        admin: {
-          id: admin.id,
-          fullName: admin.fullName,
-          email: admin.email,
-          phone: admin.phone,
-          role: admin.role,
-        },
-      });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to configure passcode.' });
-    }
-  });
-
-  app.post('/api/auth/super-admin/unlock', (req: Request, res: Response) => {
-    const { identifier, passcode } = (req.body || {}) as {
-      identifier?: string;
-      passcode?: string;
-    };
-    const credStatus = getSuperAdminCredentialStatus();
-    if (credStatus.requiresSetup) {
-      res.status(409).json({
-        error: 'Super Admin security passcode has not been configured yet. Complete initial setup first.',
-        requiresSetup: true,
-      });
-      return;
-    }
-    if (identifier && !isBrianMukisaIdentifier(identifier)) {
-      insertAuditLog({
-        actorId: 'anonymous',
-        actorName: identifier,
-        actorRole: 'guest',
-        action: 'SUPER_ADMIN_UNLOCK_FAILED',
-        category: 'security',
-        targetLabel: 'POST /api/auth/super-admin/unlock',
-        details: `Failed Super Admin unlock attempt with unrecognized identifier "${identifier}".`,
-      });
-      res.status(401).json({ error: 'Invalid Super Admin credentials.' });
-      return;
-    }
-    if (!passcode || !verifySuperAdminPasscode(passcode)) {
-      insertAuditLog({
-        actorId: 'anonymous',
-        actorName: identifier || 'Unknown Caller',
-        actorRole: 'guest',
-        action: 'SUPER_ADMIN_UNLOCK_FAILED',
-        category: 'security',
-        targetLabel: 'POST /api/auth/super-admin/unlock',
-        details: 'Failed Super Admin unlock attempt (incorrect security passcode).',
-      });
-      res.status(401).json({ error: 'Incorrect Super Admin security passcode.' });
-      return;
-    }
-
-    const admin = getAdminById('admin-founder-mukisa');
-    if (!admin || admin.status !== 'active' || admin.role !== 'super_admin') {
-      res.status(403).json({ error: 'Super Admin account is unavailable.' });
-      return;
-    }
-
-    const signed = signSuperAdminToken(admin);
-    insertAuditLog({
-      actorId: admin.id,
-      actorName: admin.fullName,
-      actorRole: 'super_admin',
-      action: 'SUPER_ADMIN_SESSION_UNLOCKED',
-      category: 'security',
-      targetLabel: admin.email,
-      details: 'Super Admin unlocked App Reset & Member Management authenticated session.',
-    });
-
-    res.json({
-      success: true,
-      token: signed.token,
-      expiresAt: signed.expiresAt,
-      admin: {
-        id: admin.id,
-        fullName: admin.fullName,
-        email: admin.email,
-        phone: admin.phone,
-        role: admin.role,
-      },
-    });
   });
 
   app.post('/api/auth/super-admin/logout', requireSuperAdmin, (req: AdminRequest, res: Response) => {
@@ -5839,63 +5722,19 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
       actorId: req.adminOperator?.id || 'admin-founder-mukisa',
       actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
       actorRole: 'super_admin',
-      action: 'SUPER_ADMIN_SESSION_LOCKED',
+      action: 'SUPER_ADMIN_SESSION_SIGNED_OUT',
       category: 'security',
-      targetLabel: 'App Reset & Member Management',
-      details: 'Super Admin manually locked and revoked active Bearer session token.',
+      targetLabel: 'Admin Control Centre',
+      details: 'Super Admin signed out and revoked active Bearer session token.',
     });
     res.json({ success: true });
   });
 
-  app.post('/api/auth/super-admin/change-passcode', requireSuperAdmin, (req: AdminRequest, res: Response) => {
-    const credStatus = getSuperAdminCredentialStatus();
-    if (credStatus.source === 'env') {
-      res.status(409).json({
-        error:
-          'Passcode is currently managed by the SUPER_ADMIN_PASSCODE server environment variable. Update SUPER_ADMIN_PASSCODE in your Secrets / host environment settings instead.',
-      });
-      return;
-    }
-
-    const { currentPasscode, newPasscode, confirmNewPasscode } = (req.body || {}) as {
-      currentPasscode?: string;
-      newPasscode?: string;
-      confirmNewPasscode?: string;
-    };
-
-    if (!currentPasscode || !verifySuperAdminPasscode(currentPasscode)) {
-      res.status(401).json({ error: 'Current Super Admin passcode is incorrect.' });
-      return;
-    }
-    const cleanNew = (newPasscode || '').trim();
-    if (cleanNew.length < 6) {
-      res.status(400).json({ error: 'New security passcode must be at least 6 characters long.' });
-      return;
-    }
-    if (confirmNewPasscode !== undefined && cleanNew !== confirmNewPasscode.trim()) {
-      res.status(400).json({ error: 'New passcode confirmation does not match.' });
-      return;
-    }
-
-    saveSuperAdminPasscodeHash(cleanNew);
-    insertAuditLog({
-      actorId: req.adminOperator?.id || 'admin-founder-mukisa',
-      actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
-      actorRole: 'super_admin',
-      action: 'SUPER_ADMIN_PASSCODE_ROTATED',
-      category: 'security',
-      targetLabel: credStatus.email,
-      details: 'Brian Mukisa updated his scrypt-hashed Super Admin security passcode.',
-    });
-
-    res.json({ success: true, status: getSuperAdminCredentialStatus() });
-  });
-
-  app.get('/api/admin/system-reset/overview', requireSuperAdmin, (_req: AdminRequest, res: Response) => {
+  app.get('/api/admin/control-centre/overview', requireSuperAdmin, (_req: AdminRequest, res: Response) => {
     res.json(buildSystemResetOverview());
   });
 
-  app.get('/api/admin/system-reset/backup', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+  app.get('/api/admin/control-centre/backup', requireSuperAdmin, (req: AdminRequest, res: Response) => {
     const actorName = req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)';
     const snapshot = buildMembershipBackupSnapshot(actorName);
     insertAuditLog({
@@ -5905,7 +5744,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
       action: 'SYSTEM_MEMBERSHIP_BACKUP_EXPORTED',
       category: 'security',
       targetLabel: `Exported ${snapshot.counts.riders} riders, ${snapshot.counts.passengers} passengers, ${snapshot.counts.stages} stages, ${snapshot.counts.swap_stations} stations, ${snapshot.counts.maintenance_centres} centres`,
-      details: 'Super Admin exported full pre-reset JSON backup snapshot.',
+      details: 'Super Admin exported full pre-reset JSON backup snapshot from Admin Control Centre.',
     });
     const dateTag = new Date().toISOString().split('T')[0];
     res.setHeader('Content-Type', 'application/json');
@@ -5913,7 +5752,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
     res.send(JSON.stringify(snapshot, null, 2));
   });
 
-  app.post('/api/admin/system-reset/selective', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+  app.post('/api/admin/control-centre/delete-records', requireSuperAdmin, (req: AdminRequest, res: Response) => {
     const { items, reason } = (req.body || {}) as {
       items?: SelectiveDeleteTarget[];
       reason?: string;
@@ -5999,7 +5838,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
     'non_super_admins',
   ]);
 
-  app.post('/api/admin/system-reset/category', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+  app.post('/api/admin/control-centre/reset-categories', requireSuperAdmin, (req: AdminRequest, res: Response) => {
     const { categories, confirmationText, reason } = (req.body || {}) as {
       categories?: string[];
       confirmationText?: string;
@@ -6042,7 +5881,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
     }
   });
 
-  app.post('/api/admin/system-reset/complete', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+  app.post('/api/admin/control-centre/reset-all', requireSuperAdmin, (req: AdminRequest, res: Response) => {
     const { confirmationText, includeJobs, reason } = (req.body || {}) as {
       confirmationText?: string;
       includeJobs?: boolean;
@@ -6076,7 +5915,7 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
     }
   });
 
-  app.post('/api/admin/system-reset/unrevoke', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+  app.post('/api/admin/control-centre/unrevoke', requireSuperAdmin, (req: AdminRequest, res: Response) => {
     const { idOrPhone } = (req.body || {}) as { idOrPhone?: string };
     if (!idOrPhone?.trim()) {
       res.status(400).json({ error: 'Revocation ID or phone/email is required.' });
@@ -6100,6 +5939,180 @@ export function createApiApp(options: { enableScheduler?: boolean } = {}): expre
       removed,
       overview: buildSystemResetOverview(),
       analytics: computeCentralAnalytics(),
+    });
+  });
+
+  // =========================================================================
+  // 7B. SUPER ADMIN PAYMENT SETTINGS API (/api/admin/payment-channels)
+  // =========================================================================
+  const validatePaymentChannelPayload = (body: Record<string, unknown>) => {
+    const providerName = typeof body.providerName === 'string' ? body.providerName.trim() : '';
+    const rawType = typeof body.paymentType === 'string' ? body.paymentType.trim() : 'mobile_money';
+    const paymentType: PaymentChannelType =
+      rawType === 'bank_account' || rawType === 'other' ? rawType : 'mobile_money';
+    const accountName = typeof body.accountName === 'string' ? body.accountName.trim() : '';
+    const accountNumber = typeof body.accountNumber === 'string' ? body.accountNumber.trim() : '';
+    const bankName = typeof body.bankName === 'string' ? body.bankName.trim() : '';
+    const dialCode = typeof body.dialCode === 'string' ? body.dialCode.trim() : '';
+    const instructions = typeof body.instructions === 'string' ? body.instructions.trim() : '';
+    const isActive = body.isActive === undefined ? true : Boolean(body.isActive);
+
+    if (!providerName || providerName.length > 100) {
+      return { error: 'Payment provider name is required (max 100 characters).' };
+    }
+    if (!accountName || accountName.length > 120) {
+      return { error: 'Account holder name is required (max 120 characters).' };
+    }
+    if (!accountNumber || accountNumber.length > 80) {
+      return { error: 'Phone number or bank account number is required (max 80 characters).' };
+    }
+    if (paymentType === 'bank_account' && !bankName) {
+      return { error: 'Bank name is required for Bank Account payment channels.' };
+    }
+
+    return {
+      value: {
+        providerName,
+        paymentType,
+        accountName,
+        accountNumber,
+        bankName,
+        dialCode,
+        instructions: instructions.slice(0, 500),
+        isActive,
+      },
+    };
+  };
+
+  app.get('/api/admin/payment-channels', requireSuperAdmin, (_req: AdminRequest, res: Response) => {
+    res.json({
+      paymentChannels: listPaymentChannels({ activeOnly: false }),
+    });
+  });
+
+  app.post('/api/admin/payment-channels', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+    const parsed = validatePaymentChannelPayload((req.body || {}) as Record<string, unknown>);
+    if (parsed.error || !parsed.value) {
+      res.status(400).json({ error: parsed.error || 'Invalid payment channel details.' });
+      return;
+    }
+
+    const created = upsertPaymentChannel(parsed.value);
+    insertAuditLog({
+      actorId: req.adminOperator?.id || 'admin-founder-mukisa',
+      actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
+      actorRole: 'super_admin',
+      action: 'PAYMENT_CHANNEL_CREATED',
+      category: 'payment',
+      targetId: created.id,
+      targetLabel: `${created.providerName} (${created.accountNumber})`,
+      details: `Added ${created.paymentType} payment channel "${created.providerName}" · Account: ${created.accountNumber} (${created.accountName}).`,
+    });
+
+    res.status(201).json({
+      success: true,
+      channel: created,
+      paymentChannels: listPaymentChannels({ activeOnly: false }),
+      activePaymentChannels: listPaymentChannels({ activeOnly: true }),
+    });
+  });
+
+  app.put('/api/admin/payment-channels/:id', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = getPaymentChannelById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Payment channel not found.' });
+      return;
+    }
+
+    const parsed = validatePaymentChannelPayload((req.body || {}) as Record<string, unknown>);
+    if (parsed.error || !parsed.value) {
+      res.status(400).json({ error: parsed.error || 'Invalid payment channel details.' });
+      return;
+    }
+
+    const updated = upsertPaymentChannel({
+      ...existing,
+      ...parsed.value,
+      id: existing.id,
+    });
+
+    insertAuditLog({
+      actorId: req.adminOperator?.id || 'admin-founder-mukisa',
+      actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
+      actorRole: 'super_admin',
+      action: 'PAYMENT_CHANNEL_UPDATED',
+      category: 'payment',
+      targetId: updated.id,
+      targetLabel: `${updated.providerName} (${updated.accountNumber})`,
+      details: `Updated payment channel "${updated.providerName}" · Account: ${updated.accountNumber} (${updated.accountName}) · Status: ${updated.isActive ? 'Active' : 'Inactive'}.`,
+    });
+
+    res.json({
+      success: true,
+      channel: updated,
+      paymentChannels: listPaymentChannels({ activeOnly: false }),
+      activePaymentChannels: listPaymentChannels({ activeOnly: true }),
+    });
+  });
+
+  app.patch('/api/admin/payment-channels/:id/status', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = getPaymentChannelById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Payment channel not found.' });
+      return;
+    }
+
+    const nextActive = Boolean((req.body as { isActive?: boolean } | undefined)?.isActive);
+    const updated = togglePaymentChannelStatus(id, nextActive);
+
+    insertAuditLog({
+      actorId: req.adminOperator?.id || 'admin-founder-mukisa',
+      actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
+      actorRole: 'super_admin',
+      action: 'PAYMENT_CHANNEL_STATUS_CHANGED',
+      category: 'payment',
+      targetId: id,
+      targetLabel: `${existing.providerName} (${existing.accountNumber})`,
+      details: `${nextActive ? 'Activated' : 'Deactivated'} payment channel "${existing.providerName}".`,
+    });
+
+    res.json({
+      success: true,
+      channel: updated,
+      paymentChannels: listPaymentChannels({ activeOnly: false }),
+      activePaymentChannels: listPaymentChannels({ activeOnly: true }),
+    });
+  });
+
+  app.delete('/api/admin/payment-channels/:id', requireSuperAdmin, (req: AdminRequest, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const existing = getPaymentChannelById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Payment channel not found.' });
+      return;
+    }
+
+    const deleted = deletePaymentChannel(id);
+    if (deleted) {
+      insertAuditLog({
+        actorId: req.adminOperator?.id || 'admin-founder-mukisa',
+        actorName: req.adminOperator?.fullName || 'Brian Mukisa (Super Admin)',
+        actorRole: 'super_admin',
+        action: 'PAYMENT_CHANNEL_DELETED',
+        category: 'payment',
+        targetId: id,
+        targetLabel: `${existing.providerName} (${existing.accountNumber})`,
+        details: `Deleted payment channel "${existing.providerName}" (${existing.accountNumber} · ${existing.accountName}).`,
+      });
+    }
+
+    res.json({
+      success: deleted,
+      deletedId: id,
+      paymentChannels: listPaymentChannels({ activeOnly: false }),
+      activePaymentChannels: listPaymentChannels({ activeOnly: true }),
     });
   });
 

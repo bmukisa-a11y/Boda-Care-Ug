@@ -21,8 +21,9 @@ import {
   EyeOff,
 } from 'lucide-react';
 import { PassengerProfile, RiderProfile, UserRole, User as UserType } from '../../types';
-import { storage, OFFICIAL_PAYMENT_DETAILS, safeCopyToClipboard } from '../../lib/storage';
+import { storage, safeCopyToClipboard } from '../../lib/storage';
 import { setSuperAdminSession } from '../../lib/superAdminSession';
+import { usePaymentChannels, getChannelAccent } from '../../lib/usePaymentChannels';
 import { translations, Language } from '../../lib/i18n';
 
 interface AuthModalProps {
@@ -43,6 +44,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   initialRole,
 }) => {
   const t = translations[lang];
+  const activePaymentChannels = usePaymentChannels(true);
 
   // Auth Mode: 'signin' | 'register'
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
@@ -577,8 +579,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       </div>
                       <p className="text-amber-900">
                         {superAdminStatus?.requiresSetup
-                          ? 'First-time setup: Create your private Super Admin security passcode (min 6 characters) to unlock the Admin Control Center.'
-                          : 'Sign in with Brian Mukisa’s Super Admin email or phone and private security passcode to unlock the Admin Control Center.'}
+                          ? 'First-time setup: Create your private Super Admin security passcode (min 6 characters) to unlock the Admin Control Centre.'
+                          : 'Sign in with Brian Mukisa’s Super Admin email or phone and private security passcode to unlock the Admin Control Centre.'}
                       </p>
                     </div>
                   )}
@@ -681,8 +683,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           : 'Checking Account...'
                         : selectedRole === 'super_admin'
                         ? superAdminStatus?.requiresSetup
-                          ? 'Save Passcode & Open Admin Control Center'
-                          : 'Sign In & Open Admin Control Center'
+                          ? 'Save Passcode & Open Admin Control Centre'
+                          : 'Sign In & Open Admin Control Centre'
                         : 'Proceed to OTP Verification'}
                     </span>
                   </button>
@@ -769,71 +771,71 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       Official Admin Payment Details
                     </span>
                   </div>
-                  <span className="text-[10px] text-slate-400 font-mono">Mukisa Brian</span>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    {activePaymentChannels[0]?.accountName || 'Mukisa Brian'}
+                  </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  {/* MTN */}
-                  <div className="bg-slate-800/90 p-2.5 rounded-lg border border-amber-400/30">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold text-amber-300">MTN MoMo</span>
-                      <span className="text-[9px] text-slate-400 font-mono">*165#</span>
-                    </div>
-                    <div className="font-mono font-bold text-white text-xs mt-1">
-                      {OFFICIAL_PAYMENT_DETAILS.mtn.number}
-                    </div>
-                    <div className="text-[10px] text-slate-300">Mukisa Brian</div>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPaymentNumber(OFFICIAL_PAYMENT_DETAILS.mtn.number, 'MTN')}
-                      className="mt-1.5 w-full py-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[10px] rounded flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                    >
-                      {copiedNumber === 'MTN' ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-900" />
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy MTN</span>
-                        </>
-                      )}
-                    </button>
+                {activePaymentChannels.length === 0 ? (
+                  <p className="text-[11px] text-slate-300 py-2">
+                    Contact platform administration for current payment channel instructions.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {activePaymentChannels.map((ch) => {
+                      const accent = getChannelAccent(ch);
+                      return (
+                        <div
+                          key={ch.id}
+                          className={`bg-slate-800/90 p-2.5 rounded-lg border ${accent.darkCardBorder}`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className={`text-[10px] font-bold ${accent.textAccent} truncate`}>
+                              {ch.providerName}
+                            </span>
+                            {(ch.dialCode || ch.bankName) && (
+                              <span className="text-[9px] text-slate-400 font-mono shrink-0">
+                                {ch.dialCode || ch.bankName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono font-bold text-white text-xs mt-1 break-all">
+                            {ch.accountNumber}
+                          </div>
+                          <div className="text-[10px] text-slate-300 truncate">
+                            {ch.accountName}
+                            {ch.bankName ? ` · ${ch.bankName}` : ''}
+                          </div>
+                          {ch.instructions && (
+                            <p className="text-[9px] text-slate-400 mt-1 line-clamp-2">
+                              {ch.instructions}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleCopyPaymentNumber(ch.accountNumber, ch.id)}
+                            className={`mt-1.5 w-full py-1 ${accent.buttonClass} font-bold text-[10px] rounded flex items-center justify-center gap-1 cursor-pointer transition-colors`}
+                          >
+                            {copiedNumber === ch.id ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Copied!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy {accent.shortLabel}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
-
-                  {/* Airtel */}
-                  <div className="bg-slate-800/90 p-2.5 rounded-lg border border-rose-500/30">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-bold text-rose-300">Airtel Money</span>
-                      <span className="text-[9px] text-slate-400 font-mono">*185#</span>
-                    </div>
-                    <div className="font-mono font-bold text-white text-xs mt-1">
-                      {OFFICIAL_PAYMENT_DETAILS.airtel.number}
-                    </div>
-                    <div className="text-[10px] text-slate-300">Mukisa Brian</div>
-                    <button
-                      type="button"
-                      onClick={() => handleCopyPaymentNumber(OFFICIAL_PAYMENT_DETAILS.airtel.number, 'Airtel')}
-                      className="mt-1.5 w-full py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] rounded flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                    >
-                      {copiedNumber === 'Airtel' ? (
-                        <>
-                          <Check className="w-3 h-3 text-white" />
-                          <span>Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy Airtel</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
+                )}
 
                 <p className="text-[10px] text-slate-300 leading-tight">
-                  Subscription memberships are activated by sending payment to <strong>Mukisa Brian</strong> and submitting your telecom transaction ID.
+                  Subscription memberships are activated by sending payment to the official channel above and submitting your transaction ID.
                 </p>
               </div>
 

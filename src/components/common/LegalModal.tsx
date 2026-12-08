@@ -1,5 +1,6 @@
 import React from 'react';
 import { Shield, X, FileText, CheckCircle2 } from 'lucide-react';
+import { usePaymentChannels, formatPaymentChannelsSummary } from '../../lib/usePaymentChannels';
 
 interface LegalModalProps {
   isOpen: boolean;
@@ -8,6 +9,7 @@ interface LegalModalProps {
 }
 
 export const LegalModal: React.FC<LegalModalProps> = ({ isOpen, onClose, tab = 'terms' }) => {
+  const activeChannels = usePaymentChannels(true);
   if (!isOpen) return null;
 
   return (
@@ -47,9 +49,9 @@ export const LegalModal: React.FC<LegalModalProps> = ({ isOpen, onClose, tab = '
           </div>
 
           <div>
-            <h3 className="font-bold text-slate-900 text-sm mb-1">3. Mobile Money Payment Verification Policy</h3>
+            <h3 className="font-bold text-slate-900 text-sm mb-1">3. Official Payment Verification Policy</h3>
             <p>
-              All subscription, top-up, and registration payments must be made to the official accounts of Mukisa Brian (MTN: 0766848865, Airtel: 0731931455). Transaction IDs are systematically checked for uniqueness. Submission of fraudulent, duplicate, or counterfeit transaction receipts will result in permanent account termination and referral to Luweero Police.
+              All subscription, top-up, and registration payments must be made to our verified official accounts ({formatPaymentChannelsSummary(activeChannels)}). Transaction IDs are systematically checked for uniqueness. Submission of fraudulent, duplicate, or counterfeit transaction receipts will result in permanent account termination and referral to Luweero Police.
             </p>
           </div>
 

@@ -32,8 +32,8 @@ import {
   ExternalLink,
   Radar,
   MailCheck,
-  ShieldAlert,
   Lock,
+  CreditCard,
 } from 'lucide-react';
 import {
   RiderProfile,
@@ -61,13 +61,14 @@ import { CentralAdminRegistry } from './CentralAdminRegistry';
 import { AdminDailyDiscoveredJobs } from './AdminDailyDiscoveredJobs';
 import { AdminIntegrationsHub } from './AdminIntegrationsHub';
 import { AdminWelcomeMessages } from './AdminWelcomeMessages';
-import { AdminSystemResetHub } from './AdminSystemResetHub';
+import { AdminPaymentSettings } from './AdminPaymentSettings';
 
 interface SuperAdminDashboardProps {
   lang: Language;
   initialSection?: string;
   currentRole?: UserRole;
   onRequestAdminLogin?: () => void;
+  onOpenControlCentre?: () => void;
 }
 
 export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
@@ -75,6 +76,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   initialSection,
   currentRole = 'super_admin',
   onRequestAdminLogin,
+  onOpenControlCentre,
 }) => {
   const t = translations[lang];
   const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(() => isSuperAdminUnlocked());
@@ -89,6 +91,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     | 'overview'
     | 'central_registry'
     | 'verifications'
+    | 'payment_settings'
     | 'profile'
     | 'invitations'
     | 'riders'
@@ -100,7 +103,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     | 'emergency'
     | 'external_config'
     | 'welcome_messages'
-    | 'system_reset'
     | 'stages'
     | 'schema'
     | 'guide'
@@ -111,12 +113,14 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       ? 'welcome_messages'
       : initialSection === 'external_config'
       ? 'external_config'
-      : initialSection === 'system_reset'
-      ? 'system_reset'
+      : initialSection === 'central_registry'
+      ? 'central_registry'
+      : initialSection === 'payment_settings'
+      ? 'payment_settings'
       : 'overview'
   );
 
-  const [registryInitialTab, setRegistryInitialTab] = useState<
+  const [registryInitialTab, _setRegistryInitialTab] = useState<
     'analytics' | 'riders' | 'passengers' | 'stages' | 'stations' | 'centres' | 'jobs'
   >('analytics');
 
@@ -125,7 +129,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       initialSection === 'daily_discovered_jobs' ||
       initialSection === 'welcome_messages' ||
       initialSection === 'external_config' ||
-      initialSection === 'system_reset'
+      initialSection === 'central_registry' ||
+      initialSection === 'payment_settings'
     ) {
       setActiveSection(initialSection);
     }
@@ -281,7 +286,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           </div>
           <h2 className="text-lg font-extrabold text-slate-900">Super Administrator Access Only</h2>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            The BodaCare Uganda Admin Control Center and App Reset &amp; Member Management tools are restricted exclusively to the authenticated Super Administrator (Brian Mukisa).
+            The BodaCare Uganda Admin Portal and Admin Control Centre are restricted exclusively to the authenticated Super Administrator (Brian Mukisa).
           </p>
           {onRequestAdminLogin && (
             <div className="pt-2">
@@ -349,6 +354,15 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                 {pendingPaymentsCount}
               </span>
             )}
+          </button>
+          <button
+            onClick={() => setActiveSection('payment_settings')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+              activeSection === 'payment_settings' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5" />
+            <span>Payment Settings</span>
           </button>
           <button
             onClick={() => setActiveSection('profile')}
@@ -465,17 +479,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             SQL Schema
           </button>
           <button
-            onClick={() => setActiveSection('system_reset')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
-              activeSection === 'system_reset'
-                ? 'bg-rose-600 text-white'
-                : 'bg-rose-950/70 text-rose-300 hover:text-white border border-rose-700/60'
-            }`}
-          >
-            <ShieldAlert className="w-3.5 h-3.5" />
-            <span>App Reset &amp; Member Management</span>
-          </button>
-          <button
             onClick={() => setActiveSection('guide')}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
               activeSection === 'guide' ? 'bg-emerald-600 text-white' : 'text-slate-300 hover:text-white'
@@ -491,6 +494,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         <FounderDashboardTab
           lang={lang}
           onNavigateSection={(section) => setActiveSection(section as typeof activeSection)}
+          onOpenControlCentre={onOpenControlCentre}
         />
       )}
 
@@ -514,6 +518,11 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       {/* PAYMENT VERIFICATION SYSTEM FOR MUKISA BRIAN */}
       {activeSection === 'verifications' && (
         <AdminPaymentVerification lang={lang} />
+      )}
+
+      {/* PAYMENT SETTINGS TAB (SUPER ADMIN ONLY) */}
+      {activeSection === 'payment_settings' && (
+        <AdminPaymentSettings />
       )}
 
       {/* 3. FOUNDER PROFILE & BUSINESS SETTINGS */}
@@ -1040,26 +1049,6 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       {/* INTEGRATIONS & ENVIRONMENT VARIABLES MANAGER */}
       {activeSection === 'external_config' && (
         <AdminIntegrationsHub />
-      )}
-
-      {/* APP RESET & MEMBER MANAGEMENT */}
-      {activeSection === 'system_reset' && (
-        <AdminSystemResetHub
-          currentRole={currentRole}
-          onRequestAdminLogin={onRequestAdminLogin}
-          onDataChanged={() => {
-            setRiders(storage.getRiders());
-            setStages(storage.getStages());
-            setJobs(storage.getJobs());
-            setSwapStations(storage.getSwapStations());
-            setMechanicsList(storage.getMechanics());
-            setAuditLogs(storage.getAuditLogs());
-          }}
-          onNavigateRegistryTab={(regTab) => {
-            setRegistryInitialTab(regTab);
-            setActiveSection('central_registry');
-          }}
-        />
       )}
 
       {/* 7. DATABASE SCHEMA SECTION */}

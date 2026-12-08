@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { PaymentSubmission, PaymentSubmissionStatus } from '../../types';
 import { storage, safeCopyToClipboard } from '../../lib/storage';
+import { usePaymentChannels, formatPaymentChannelsSummary } from '../../lib/usePaymentChannels';
 import { formatUgx, Language } from '../../lib/i18n';
 
 interface AdminPaymentVerificationProps {
@@ -31,6 +32,8 @@ export const AdminPaymentVerification: React.FC<AdminPaymentVerificationProps> =
   const [submissions, setSubmissions] = useState<PaymentSubmission[]>(() =>
     storage.getPaymentSubmissions()
   );
+  const paymentChannels = usePaymentChannels(false);
+  const activePaymentChannels = paymentChannels.filter((c) => c.isActive !== false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [networkFilter, setNetworkFilter] = useState<string>('all');
@@ -107,7 +110,11 @@ export const AdminPaymentVerification: React.FC<AdminPaymentVerificationProps> =
       sub.transactionId.toLowerCase().includes(q);
 
     const matchesStatus = statusFilter === 'all' || sub.status === statusFilter;
-    const matchesNetwork = networkFilter === 'all' || sub.network === networkFilter;
+    const matchesNetwork =
+      networkFilter === 'all' ||
+      sub.network.toLowerCase() === networkFilter.toLowerCase() ||
+      networkFilter.toLowerCase().includes(sub.network.toLowerCase()) ||
+      sub.network.toLowerCase().includes(networkFilter.toLowerCase());
 
     return matchesSearch && matchesStatus && matchesNetwork;
   });
@@ -132,8 +139,8 @@ export const AdminPaymentVerification: React.FC<AdminPaymentVerificationProps> =
             Mobile Money & Subscription Verification Desk
           </h2>
           <p className="text-xs text-slate-300 mt-0.5">
-            Cross-verify rider and passenger MoMo transaction IDs against MTN (0766848865) and Airtel
-            (0731931455) accounts.
+            Cross-verify rider and passenger transaction IDs against configured active accounts:{' '}
+            <strong className="text-slate-100">{formatPaymentChannelsSummary(activePaymentChannels)}</strong>.
           </p>
         </div>
 
@@ -287,15 +294,23 @@ export const AdminPaymentVerification: React.FC<AdminPaymentVerificationProps> =
               Rejected ({rejectedCount})
             </button>
 
-            {/* Network Filter */}
+            {/* Network / Channel Filter */}
             <select
               value={networkFilter}
               onChange={(e) => setNetworkFilter(e.target.value)}
               className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white text-slate-700 cursor-pointer focus:outline-none"
             >
-              <option value="all">All Networks</option>
-              <option value="MTN">MTN MoMo</option>
-              <option value="Airtel">Airtel Money</option>
+              <option value="all">All Payment Channels</option>
+              {Array.from(
+                new Set([
+                  ...paymentChannels.map((c) => c.providerName),
+                  ...submissions.map((s) => s.network),
+                ])
+              ).map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
             </select>
           </div>
         </div>
@@ -592,14 +607,25 @@ export const AdminPaymentVerification: React.FC<AdminPaymentVerificationProps> =
                 <div className="text-center pb-2 border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider">
                   Official Telecom SMS Dispatch
                 </div>
-                <p className="text-white">
-                  <strong>{selectedScreenshot.network} Mobile Money:</strong> You have transferred{' '}
-                  <strong className="text-amber-400">
-                    {formatUgx(selectedScreenshot.amountUgx)}
-                  </strong>{' '}
-                  to <strong>MUKISA BRIAN</strong> (
-                  {selectedScreenshot.network === 'MTN' ? '0766848865' : '0731931455'}).
-                </p>
+                {(() => {
+                  const matchedChannel =
+                    paymentChannels.find(
+                      (c) =>
+                        c.providerName.toLowerCase() === selectedScreenshot.network.toLowerCase() ||
+                        c.providerName.toLowerCase().includes(selectedScreenshot.network.toLowerCase())
+                    ) || activePaymentChannels[0];
+                  const targetHolder = matchedChannel?.accountName || 'MUKISA BRIAN';
+                  const targetNum = matchedChannel?.accountNumber || 'Official Account';
+                  return (
+                    <p className="text-white">
+                      <strong>{selectedScreenshot.network}:</strong> You have transferred{' '}
+                      <strong className="text-amber-400">
+                        {formatUgx(selectedScreenshot.amountUgx)}
+                      </strong>{' '}
+                      to <strong>{targetHolder.toUpperCase()}</strong> ({targetNum}).
+                    </p>
+                  );
+                })()}
                 <div className="pt-1 flex justify-between text-slate-400 text-[11px]">
                   <span>Tx ID: {selectedScreenshot.normalizedTxId}</span>
                   <span>{selectedScreenshot.paymentDateTime}</span>

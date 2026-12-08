@@ -7,7 +7,23 @@ export type UserRole = 'super_admin' | 'rider' | 'passenger' | 'stage_leader' | 
 
 export type VerificationStatus = 'pending' | 'under_review' | 'verified' | 'rejected' | 'suspended';
 export type SubscriptionTier = 'basic' | 'standard' | 'premium';
-export type PaymentProvider = 'MTN MoMo' | 'Airtel Money' | 'Cash' | 'Wallet';
+export type PaymentProvider = 'MTN MoMo' | 'Airtel Money' | 'Bank Transfer' | 'Cash' | 'Wallet' | string;
+export type PaymentChannelType = 'mobile_money' | 'bank_account' | 'other';
+
+export interface PaymentChannel {
+  id: string;
+  providerName: string;
+  paymentType: PaymentChannelType;
+  accountName: string;
+  accountNumber: string;
+  bankName?: string;
+  dialCode?: string;
+  instructions?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface User {
   id: string;
@@ -314,7 +330,7 @@ export interface PaymentSubmission {
   userId: string;
   userName: string;
   userPhone: string;
-  network: 'MTN' | 'Airtel';
+  network: string;
   amountUgx: number;
   transactionId: string;
   normalizedTxId: string; // Trimmed, spaces removed, uppercase

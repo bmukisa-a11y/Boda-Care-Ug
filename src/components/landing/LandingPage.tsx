@@ -20,6 +20,7 @@ import {
   Download,
 } from 'lucide-react';
 import { HERO_IMAGE, STAGE_IMAGE, INITIAL_PLANS, storage } from '../../lib/storage';
+import { usePaymentChannels, getChannelAccent } from '../../lib/usePaymentChannels';
 import { formatUgx, translations, Language } from '../../lib/i18n';
 import { UserRole } from '../../types';
 
@@ -43,19 +44,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenInstall,
 }) => {
   const t = translations[lang];
+  const activeChannels = usePaymentChannels(true);
 
-  const [copiedMtn, setCopiedMtn] = useState(false);
-  const [copiedAirtel, setCopiedAirtel] = useState(false);
+  const [copiedChannelId, setCopiedChannelId] = useState<string | null>(null);
 
-  const handleCopyNumber = (num: string, type: 'mtn' | 'airtel') => {
+  const handleCopyNumber = (num: string, channelId: string) => {
     storage.safeCopyToClipboard(num);
-    if (type === 'mtn') {
-      setCopiedMtn(true);
-      setTimeout(() => setCopiedMtn(false), 2000);
-    } else {
-      setCopiedAirtel(true);
-      setTimeout(() => setCopiedAirtel(false), 2000);
-    }
+    setCopiedChannelId(channelId);
+    setTimeout(() => setCopiedChannelId(null), 2000);
   };
 
   // Quick Fare Estimator State
@@ -496,51 +492,59 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               Verified Administrative Payment Gateways
             </span>
             <h2 className="text-xl sm:text-2xl font-black text-slate-900">
-              Official BodaCare Uganda Mobile Money Accounts
+              Official BodaCare Uganda Payment Accounts
             </h2>
             <p className="text-xs text-slate-600 max-w-xl mx-auto">
-              All subscription fees and wallet credits must be made to Account Name: <strong>Mukisa Brian</strong>.
+              All subscription fees and wallet credits must be made to our verified official accounts below (Primary Holder: <strong>{activeChannels[0]?.accountName || 'Mukisa Brian'}</strong>).
               Every transaction ID is strictly audited to prevent duplicates.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* MTN */}
-            <div className="bg-white p-5 rounded-2xl border border-amber-300 shadow-sm flex items-center justify-between">
-              <div className="space-y-1">
-                <span className="px-2.5 py-0.5 rounded text-[10px] font-black bg-amber-400 text-slate-950 uppercase tracking-wider">
-                  MTN Mobile Money (*165#)
-                </span>
-                <p className="text-xl font-black font-mono text-slate-900">0766848865</p>
-                <p className="text-xs text-slate-600 font-medium">Account Name: Mukisa Brian</p>
-              </div>
-              <button
-                onClick={() => handleCopyNumber('0766848865', 'mtn')}
-                className="px-4 py-2.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {copiedMtn ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedMtn ? 'Copied' : 'Copy'}</span>
-              </button>
+          {activeChannels.length === 0 ? (
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+              No active payment channels configured yet. Please contact platform support.
             </div>
-
-            {/* Airtel */}
-            <div className="bg-white p-5 rounded-2xl border border-rose-300 shadow-sm flex items-center justify-between">
-              <div className="space-y-1">
-                <span className="px-2.5 py-0.5 rounded text-[10px] font-black bg-rose-600 text-white uppercase tracking-wider">
-                  Airtel Money (*185#)
-                </span>
-                <p className="text-xl font-black font-mono text-slate-900">0731931455</p>
-                <p className="text-xs text-slate-600 font-medium">Account Name: Mukisa Brian</p>
-              </div>
-              <button
-                onClick={() => handleCopyNumber('0731931455', 'airtel')}
-                className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                {copiedAirtel ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedAirtel ? 'Copied' : 'Copy'}</span>
-              </button>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {activeChannels.map((ch) => {
+                const accent = getChannelAccent(ch);
+                const isCopied = copiedChannelId === ch.id;
+                return (
+                  <div
+                    key={ch.id}
+                    className={`bg-white p-5 rounded-2xl border ${accent.lightCardBorder} shadow-sm flex items-center justify-between gap-3`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <span
+                        className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-black ${accent.badgeBg} uppercase tracking-wider`}
+                      >
+                        {ch.providerName}
+                        {ch.dialCode ? ` (${ch.dialCode})` : ''}
+                      </span>
+                      <p className="text-xl font-black font-mono text-slate-900 break-all">
+                        {ch.accountNumber}
+                      </p>
+                      <p className="text-xs text-slate-600 font-medium">
+                        Account Name: {ch.accountName}
+                        {ch.bankName ? ` · ${ch.bankName}` : ''}
+                      </p>
+                      {ch.instructions && (
+                        <p className="text-[11px] text-slate-500 leading-snug">{ch.instructions}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyNumber(ch.accountNumber, ch.id)}
+                      className={`px-4 py-2.5 ${accent.buttonClass} font-bold text-xs rounded-xl shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer shrink-0`}
+                    >
+                      {isCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          </div>
+          )}
         </div>
       </section>
 

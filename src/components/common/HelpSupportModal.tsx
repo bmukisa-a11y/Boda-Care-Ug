@@ -15,6 +15,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { storage } from '../../lib/storage';
+import { usePaymentChannels, formatPaymentChannelsSummary } from '../../lib/usePaymentChannels';
 import { ComplaintReport } from '../../types';
 
 interface HelpSupportModalProps {
@@ -25,6 +26,7 @@ interface HelpSupportModalProps {
 export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({ isOpen, onClose }) => {
   const [activeTab, setActiveTab] = useState<'contact' | 'faq' | 'complaint'>('contact');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const activePaymentChannels = usePaymentChannels(true);
 
   // Complaint Form State
   const [complainantName, setComplainantName] = useState('Kato Moses');
@@ -47,8 +49,8 @@ export const HelpSupportModal: React.FC<HelpSupportModalProps> = ({ isOpen, onCl
       a: 'Open the Battery Swap locator tab to find stations in Kikyusa (Bodawerk), Luweero Town (Zembo), Wobulenzi, Kasana Market, and Bamunanika. You can check ready batteries and reserve or get directions.'
     },
     {
-      q: 'How does the Mobile Money subscription payment verification work?',
-      a: 'Pay via MTN (0766848865) or Airtel (0731931455) registered to Mukisa Brian. Enter your transaction code in the verification screen. Our system strictly checks for duplicates and prevents fraudulent or repeated transaction numbers.'
+      q: 'How does the subscription & Mobile Money payment verification work?',
+      a: `Pay using our official verified channels (${formatPaymentChannelsSummary(activePaymentChannels)}). Enter your transaction code in the verification screen. Our system strictly checks for duplicates and prevents fraudulent or repeated transaction numbers.`
     },
     {
       q: 'What happens when I trigger the 1-Tap Emergency SOS?',

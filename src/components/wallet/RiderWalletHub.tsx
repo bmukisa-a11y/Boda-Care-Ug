@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { RiderWallet, WalletTransaction, UserRole } from '../../types';
 import { storage } from '../../lib/storage';
+import { usePaymentChannels, getChannelAccent } from '../../lib/usePaymentChannels';
 
 interface RiderWalletHubProps {
   currentRole: UserRole;
@@ -44,8 +45,12 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
   const [showTopUpModal, setShowTopUpModal] = useState(false);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
 
+  const activeChannels = usePaymentChannels(true);
+
   // Top Up Form State
-  const [topUpNetwork, setTopUpNetwork] = useState<'MTN' | 'Airtel'>('MTN');
+  const [topUpNetwork, setTopUpNetwork] = useState<string>(() =>
+    activeChannels[0]?.providerName || 'MTN Mobile Money'
+  );
   const [topUpAmount, setTopUpAmount] = useState('20000');
   const [topUpSenderPhone, setTopUpSenderPhone] = useState('0774912304');
   const [topUpTxId, setTopUpTxId] = useState('');
@@ -62,12 +67,17 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
   const [withdrawLoading, setWithdrawLoading] = useState(false);
 
   // Copy helpers
-  const [copiedMtn, setCopiedMtn] = useState(false);
-  const [copiedAirtel, setCopiedAirtel] = useState(false);
+  const [copiedChannelId, setCopiedChannelId] = useState<string | null>(null);
 
   useEffect(() => {
     loadWalletData();
   }, [riderId]);
+
+  useEffect(() => {
+    if (activeChannels.length > 0 && !activeChannels.some((ch) => ch.providerName === topUpNetwork)) {
+      setTopUpNetwork(activeChannels[0].providerName);
+    }
+  }, [activeChannels, topUpNetwork]);
 
   const loadWalletData = () => {
     const w = storage.getRiderWallet(riderId);
@@ -76,15 +86,10 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
     setTransactions(txs);
   };
 
-  const handleCopy = (text: string, type: 'mtn' | 'airtel') => {
+  const handleCopy = (text: string, channelId: string) => {
     storage.safeCopyToClipboard(text);
-    if (type === 'mtn') {
-      setCopiedMtn(true);
-      setTimeout(() => setCopiedMtn(false), 2000);
-    } else {
-      setCopiedAirtel(true);
-      setTimeout(() => setCopiedAirtel(false), 2000);
-    }
+    setCopiedChannelId(channelId);
+    setTimeout(() => setCopiedChannelId(null), 2000);
   };
 
   // Submit Mobile Money Top Up with Strict Duplicate Transaction ID check
@@ -283,55 +288,69 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
 
       {/* Official Payment Details Card (Always Visible as required) */}
       <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-600" />
             <h3 className="font-bold text-slate-900 text-sm">
-              Official BodaCare Uganda Mobile Money Payment Details
+              Official BodaCare Uganda Payment Details
             </h3>
           </div>
           <span className="text-xs text-slate-500 font-medium">
-            Account Name: <strong className="text-slate-800">Mukisa Brian</strong>
+            Primary Account: <strong className="text-slate-800">{activeChannels[0]?.accountName || 'Mukisa Brian'}</strong>
           </span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* MTN */}
-          <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-400 text-slate-950 uppercase tracking-wider">
-                MTN Mobile Money
-              </span>
-              <p className="text-base font-extrabold font-mono text-slate-900">0766848865</p>
-              <p className="text-xs text-slate-600">Registered: Mukisa Brian</p>
-            </div>
-            <button
-              onClick={() => handleCopy('0766848865', 'mtn')}
-              className="px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              {copiedMtn ? <Check className="w-3.5 h-3.5 text-slate-950" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedMtn ? 'Copied' : 'Copy'}</span>
-            </button>
+        {activeChannels.length === 0 ? (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+            No active payment channels configured yet.
           </div>
-
-          {/* Airtel */}
-          <div className="p-4 rounded-xl bg-rose-50/70 border border-rose-200 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white uppercase tracking-wider">
-                Airtel Money
-              </span>
-              <p className="text-base font-extrabold font-mono text-slate-900">0731931455</p>
-              <p className="text-xs text-slate-600">Registered: Mukisa Brian</p>
-            </div>
-            <button
-              onClick={() => handleCopy('0731931455', 'airtel')}
-              className="px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              {copiedAirtel ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedAirtel ? 'Copied' : 'Copy'}</span>
-            </button>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {activeChannels.map((ch) => {
+              const accent = getChannelAccent(ch);
+              const isCopied = copiedChannelId === ch.id;
+              return (
+                <div
+                  key={ch.id}
+                  className={`p-4 rounded-xl ${accent.cardBg} border ${accent.lightCardBorder} flex items-center justify-between gap-3`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${accent.badgeBg} uppercase tracking-wider`}
+                      >
+                        {ch.providerName}
+                      </span>
+                      {ch.dialCode && (
+                        <span className="text-[10px] font-mono text-slate-600 font-semibold">
+                          {ch.dialCode}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-base font-extrabold font-mono text-slate-900 break-all">
+                      {ch.accountNumber}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      Registered: {ch.accountName}
+                      {ch.bankName ? ` · ${ch.bankName}` : ''}
+                    </p>
+                    {ch.instructions && (
+                      <p className="text-[10px] text-slate-500 leading-snug">{ch.instructions}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(ch.accountNumber, ch.id)}
+                    className={`px-3 py-2 rounded-lg ${accent.buttonClass} text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0`}
+                  >
+                    {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{isCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
-        </div>
+        )}
       </div>
 
       {/* Transaction History Ledger */}
@@ -453,29 +472,34 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
               </button>
             </div>
 
-            {/* Step 1 Instructions with Mukisa Brian Details */}
+            {/* Step 1 Instructions with Live Admin Payment Details */}
             <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl text-xs space-y-2">
               <p className="font-bold text-slate-900">Step 1: Send Money to Platform Admin</p>
-              <div className="flex items-center justify-between p-2 rounded-lg bg-amber-50 border border-amber-200">
-                <span className="font-mono text-amber-950">MTN: <strong>0766848865</strong> (Mukisa Brian)</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('0766848865', 'mtn')}
-                  className="text-amber-800 text-[11px] font-bold underline"
-                >
-                  Copy
-                </button>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-lg bg-rose-50 border border-rose-200">
-                <span className="font-mono text-rose-950">Airtel: <strong>0731931455</strong> (Mukisa Brian)</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('0731931455', 'airtel')}
-                  className="text-rose-800 text-[11px] font-bold underline"
-                >
-                  Copy
-                </button>
-              </div>
+              {activeChannels.length === 0 ? (
+                <p className="text-slate-500">No active payment channels configured yet.</p>
+              ) : (
+                activeChannels.map((ch) => {
+                  const accent = getChannelAccent(ch);
+                  return (
+                    <div
+                      key={ch.id}
+                      className={`flex items-center justify-between gap-2 p-2 rounded-lg ${accent.cardBg} border ${accent.lightCardBorder}`}
+                    >
+                      <span className="font-mono text-slate-900 min-w-0 truncate">
+                        {ch.providerName}: <strong>{ch.accountNumber}</strong> ({ch.accountName}
+                        {ch.bankName ? ` · ${ch.bankName}` : ''})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(ch.accountNumber, `modal-${ch.id}`)}
+                        className="text-slate-800 text-[11px] font-bold underline shrink-0 cursor-pointer"
+                      >
+                        {copiedChannelId === `modal-${ch.id}` ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </div>
 
             {/* Feedback messages */}
@@ -497,33 +521,31 @@ export const RiderWalletHub: React.FC<RiderWalletHubProps> = ({
             <form onSubmit={handleTopUpSubmit} className="space-y-3.5 text-xs">
               <p className="font-bold text-slate-900">Step 2: Enter Payment Confirmation Details</p>
 
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Select Network</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setTopUpNetwork('MTN')}
-                    className={`p-2.5 rounded-xl border text-center font-bold cursor-pointer transition-all ${
-                      topUpNetwork === 'MTN'
-                        ? 'bg-amber-400 text-slate-950 border-amber-500 shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    MTN Mobile Money
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTopUpNetwork('Airtel')}
-                    className={`p-2.5 rounded-xl border text-center font-bold cursor-pointer transition-all ${
-                      topUpNetwork === 'Airtel'
-                        ? 'bg-rose-600 text-white border-rose-700 shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    Airtel Money
-                  </button>
+              {activeChannels.length > 0 && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Select Payment Channel</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {activeChannels.map((ch) => {
+                      const accent = getChannelAccent(ch);
+                      const isSel = topUpNetwork === ch.providerName;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => setTopUpNetwork(ch.providerName)}
+                          className={`p-2.5 rounded-xl border text-center font-bold cursor-pointer transition-all truncate ${
+                            isSel
+                              ? `${accent.badgeBg} border-slate-900 shadow-sm`
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {ch.providerName}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Amount Sent (UGX)</label>

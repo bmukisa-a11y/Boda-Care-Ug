@@ -18,6 +18,7 @@ import { RiderDashboard } from './components/rider/RiderDashboard';
 import { PassengerApp } from './components/passenger/PassengerApp';
 import { StageLeaderDashboard } from './components/stage/StageLeaderDashboard';
 import { SuperAdminDashboard } from './components/admin/SuperAdminDashboard';
+import { AdminControlCentre } from './components/admin/AdminControlCentre';
 import { JobsPortal } from './components/jobs/JobsPortal';
 import { BatterySwapLocator } from './components/swap/BatterySwapLocator';
 import { RepairsMaintenanceHub } from './components/repairs/RepairsMaintenanceHub';
@@ -39,7 +40,7 @@ const ALLOWED_TABS = new Set([
   'wallet',
   'stage',
   'admin',
-  'control_center',
+  'control_centre',
 ]);
 
 export default function App() {
@@ -62,8 +63,8 @@ export default function App() {
   const [adminInitialSection, setAdminInitialSection] = useState<string | undefined>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.get('tab') === 'control_center') return 'system_reset';
-      return params.get('section') || undefined;
+      const sec = params.get('section') || undefined;
+      return sec === 'system_reset' ? undefined : sec;
     }
     return undefined;
   });
@@ -81,11 +82,13 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       if (params.get('jobId')) return 'jobs';
       const sec = params.get('section');
-      if (sec === 'system_reset') return 'control_center';
       if (sec === 'daily_discovered_jobs' || sec === 'welcome_messages' || sec === 'external_config') {
         return 'admin';
       }
       const tabParam = params.get('tab');
+      if (tabParam === 'control_centre' || tabParam === 'control_center') {
+        return 'control_centre';
+      }
       if (tabParam && ALLOWED_TABS.has(tabParam)) {
         return tabParam;
       }
@@ -120,7 +123,7 @@ export default function App() {
   const [showInstall, setShowInstall] = useState(false);
   const [authInitialRole, setAuthInitialRole] = useState<UserRole | undefined>(undefined);
   const [pendingAdminTarget, setPendingAdminTarget] = useState<{
-    tab: 'control_center' | 'admin';
+    tab: 'control_centre' | 'admin';
     section?: string;
   } | null>(null);
   const [showAuth, setShowAuth] = useState(() => {
@@ -183,7 +186,7 @@ export default function App() {
   }, []);
 
   const openSuperAdminAuth = useCallback(
-    (targetTab: 'control_center' | 'admin' = 'control_center', section?: string) => {
+    (targetTab: 'control_centre' | 'admin' = 'control_centre', section?: string) => {
       setPendingAdminTarget({ tab: targetTab, section });
       setAuthInitialRole('super_admin');
       setShowAuth(true);
@@ -197,7 +200,7 @@ export default function App() {
       setIsSuperAdminAuthed(unlocked);
       if (!unlocked) {
         setCurrentRole((prev) => (prev === 'super_admin' ? 'rider' : prev));
-        if (activeTabRef.current === 'control_center' || activeTabRef.current === 'admin') {
+        if (activeTabRef.current === 'control_centre' || activeTabRef.current === 'admin') {
           navigateToTab('landing', false);
         }
       }
@@ -266,21 +269,21 @@ export default function App() {
       navigateToTab('jobs');
       return;
     }
-    if (target === 'control_center') {
+    if (target === 'control_centre' || target === 'control_center') {
       if (!isSuperAdminUnlocked()) {
-        openSuperAdminAuth('control_center', 'system_reset');
+        openSuperAdminAuth('control_centre');
         return;
       }
       setCurrentRole('super_admin');
-      setAdminInitialSection('system_reset');
-      navigateToTab('control_center');
+      navigateToTab('control_centre');
       return;
     }
     if (target === 'admin' || target.startsWith('admin?')) {
       const qIndex = target.indexOf('?');
       const params = qIndex >= 0 ? new URLSearchParams(target.slice(qIndex + 1)) : null;
-      const sec = params?.get('section') || undefined;
-      const nextTab = sec === 'system_reset' ? 'control_center' : 'admin';
+      const rawSec = params?.get('section') || undefined;
+      const sec = rawSec === 'system_reset' ? undefined : rawSec;
+      const nextTab = rawSec === 'system_reset' ? 'control_centre' : 'admin';
       if (!isSuperAdminUnlocked()) {
         openSuperAdminAuth(nextTab, sec);
         return;
@@ -351,12 +354,11 @@ export default function App() {
   const handleRoleChange = (role: UserRole) => {
     if (role === 'super_admin') {
       if (!isSuperAdminUnlocked()) {
-        openSuperAdminAuth('control_center', 'system_reset');
+        openSuperAdminAuth('control_centre');
         return;
       }
       setCurrentRole('super_admin');
-      setAdminInitialSection('system_reset');
-      navigateToTab('control_center');
+      navigateToTab('control_centre');
       return;
     }
     setCurrentRole(role);
@@ -502,13 +504,20 @@ export default function App() {
 
         {activeTab === 'stage' && <StageLeaderDashboard key={`stage-${directoryVersion}`} lang={lang} />}
 
-        {activeTab === 'control_center' && (
-          <SuperAdminDashboard
-            key="control-center"
+        {activeTab === 'control_centre' && (
+          <AdminControlCentre
+            key="admin-control-centre"
             currentRole={isSuperAdminAuthed && currentRole === 'super_admin' ? 'super_admin' : 'rider'}
-            lang={lang}
-            initialSection="system_reset"
-            onRequestAdminLogin={() => openSuperAdminAuth('control_center', 'system_reset')}
+            onRequestAdminLogin={() => openSuperAdminAuth('control_centre')}
+            onOpenAdminPortal={(section) => {
+              setAdminInitialSection(section);
+              navigateToTab('admin');
+            }}
+            onNavigateRegistryTab={() => {
+              setAdminInitialSection('central_registry');
+              navigateToTab('admin');
+            }}
+            onDataChanged={() => setDirectoryVersion((v) => v + 1)}
           />
         )}
 
@@ -519,6 +528,7 @@ export default function App() {
             lang={lang}
             initialSection={adminInitialSection}
             onRequestAdminLogin={() => openSuperAdminAuth('admin', adminInitialSection)}
+            onOpenControlCentre={() => navigateToTab('control_centre')}
           />
         )}
       </main>
@@ -602,10 +612,10 @@ export default function App() {
           if (role === 'super_admin') {
             setCurrentRole('super_admin');
             setIsSuperAdminAuthed(true);
-            const targetTab = pendingAdminTarget?.tab || 'control_center';
+            const targetTab = pendingAdminTarget?.tab || 'control_centre';
             const targetSec =
               pendingAdminTarget?.section ??
-              (targetTab === 'control_center' ? 'system_reset' : adminInitialSection);
+              (targetTab === 'admin' ? adminInitialSection : undefined);
             setAdminInitialSection(targetSec);
             setPendingAdminTarget(null);
             setAuthInitialRole(undefined);

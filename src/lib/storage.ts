@@ -41,6 +41,7 @@ import {
   RiderJobAlertPreferences,
   SmsCampaignRecord,
   JobAlertDispatchMode,
+  PaymentChannel,
 } from '../types';
 
 import heroImage from '../assets/images/bodacare_rider_hero_1793382094028.jpg';
@@ -49,7 +50,37 @@ import stageImage from '../assets/images/bodacare_community_stage_1793382094462.
 export const HERO_IMAGE = heroImage;
 export const STAGE_IMAGE = stageImage;
 
-// Official BodaCare Uganda Mobile Money Payment Details
+// Default Initial BodaCare Uganda Mobile Money Payment Channels (synced from backend database)
+export const INITIAL_PAYMENT_CHANNELS: PaymentChannel[] = [
+  {
+    id: 'pay-mtn-default',
+    providerName: 'MTN Mobile Money',
+    paymentType: 'mobile_money',
+    accountName: 'Mukisa Brian',
+    accountNumber: '0766848865',
+    dialCode: '*165#',
+    instructions: 'Dial *165#, select Send Money, send to 0766848865 (Mukisa Brian), then copy your SMS Transaction ID.',
+    isActive: true,
+    sortOrder: 1,
+    createdAt: '2025-06-01T08:00:00Z',
+    updatedAt: '2025-06-01T08:00:00Z',
+  },
+  {
+    id: 'pay-airtel-default',
+    providerName: 'Airtel Money',
+    paymentType: 'mobile_money',
+    accountName: 'Mukisa Brian',
+    accountNumber: '0731931455',
+    dialCode: '*185#',
+    instructions: 'Dial *185#, select Send Money, send to 0731931455 (Mukisa Brian), then copy your SMS Transaction ID.',
+    isActive: true,
+    sortOrder: 2,
+    createdAt: '2025-06-01T08:00:00Z',
+    updatedAt: '2025-06-01T08:00:00Z',
+  },
+];
+
+// Official BodaCare Uganda Mobile Money Payment Details (Legacy fallback reference)
 export const OFFICIAL_PAYMENT_DETAILS = {
   accountName: 'Mukisa Brian',
   mtn: {
@@ -2056,7 +2087,7 @@ class BodaStorage {
     userId: string;
     userName: string;
     userPhone: string;
-    network: 'MTN' | 'Airtel';
+    network: string;
     amountUgx: number;
     transactionId: string;
     paymentDateTime: string;
@@ -2173,13 +2204,25 @@ class BodaStorage {
     }
 
     // 3. Record official settled transaction in master ledger
+    const upperNet = (sub.network || '').toUpperCase();
+    const refPrefix = upperNet.includes('MTN')
+      ? 'MM'
+      : upperNet.includes('AIRTEL')
+      ? 'AM'
+      : upperNet.replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'PAY';
+    const providerLabel =
+      upperNet === 'MTN' || upperNet.includes('MTN')
+        ? 'MTN MoMo'
+        : upperNet === 'AIRTEL' || upperNet.includes('AIRTEL')
+        ? 'Airtel Money'
+        : sub.network;
     const newTx: PaymentTransaction = {
       id: `tx-${Date.now()}`,
-      reference: `BODACARE-${sub.network === 'MTN' ? 'MM' : 'AM'}-${sub.normalizedTxId.slice(-6)}`,
+      reference: `BODACARE-${refPrefix}-${sub.normalizedTxId.slice(-6)}`,
       userId: sub.userId,
       userName: sub.userName,
       userPhone: sub.userPhone,
-      provider: sub.network === 'MTN' ? 'MTN MoMo' : 'Airtel Money',
+      provider: providerLabel,
       amountUgx: sub.amountUgx,
       purpose: 'subscription',
       planId: sub.planId,
@@ -2545,7 +2588,7 @@ class BodaStorage {
     return all.filter((t) => t.riderId === riderId);
   }
 
-  depositToWallet(riderId: string, amountUgx: number, network: 'MTN' | 'Airtel', txId: string): { success: boolean; message: string; balance: number } {
+  depositToWallet(riderId: string, amountUgx: number, network: string, txId: string): { success: boolean; message: string; balance: number } {
     if (amountUgx <= 0) return { success: false, message: 'Invalid deposit amount.', balance: 0 };
     const normId = normalizeTransactionId(txId);
     if (!normId) return { success: false, message: 'Transaction ID is required.', balance: 0 };
@@ -2940,6 +2983,35 @@ class BodaStorage {
     this.set('jobs', jobs);
   }
 
+  getPaymentChannels(activeOnly: boolean = false): PaymentChannel[] {
+    const cached = this.get<PaymentChannel[]>('payment_channels', INITIAL_PAYMENT_CHANNELS);
+    const list = Array.isArray(cached) ? cached : INITIAL_PAYMENT_CHANNELS;
+    const sorted = [...list].sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0));
+    return activeOnly ? sorted.filter((ch) => ch.isActive !== false) : sorted;
+  }
+
+  setPaymentChannelsCache(channels: PaymentChannel[], emitEvent: boolean = true): void {
+    this.set('payment_channels', channels);
+    if (emitEvent && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('bodacare:directory-updated'));
+    }
+  }
+
+  async refreshPaymentChannelsFromServer(): Promise<PaymentChannel[]> {
+    try {
+      const resp = await fetch('/api/payment-channels', { cache: 'no-store' });
+      if (!resp.ok) return this.getPaymentChannels(true);
+      const data = (await resp.json()) as { paymentChannels?: PaymentChannel[] };
+      if (Array.isArray(data.paymentChannels)) {
+        this.setPaymentChannelsCache(data.paymentChannels, true);
+        return data.paymentChannels;
+      }
+    } catch {
+      // keep existing cache on network hiccup
+    }
+    return this.getPaymentChannels(true);
+  }
+
   validateSafeImageUrl(raw?: string): { valid: boolean; cleanUrl: string; error?: string } {
     const trimmed = (raw || '').trim();
     if (!trimmed) return { valid: true, cleanUrl: '' };
@@ -3066,6 +3138,7 @@ class BodaStorage {
         stations?: BatterySwapStation[];
         centres?: BusinessListing[];
         jobs?: BodaJob[];
+        paymentChannels?: PaymentChannel[];
         resetAt?: string | null;
       };
 
@@ -3075,6 +3148,7 @@ class BodaStorage {
       if (Array.isArray(data.stations)) this.setSwapStationsCache(data.stations);
       if (Array.isArray(data.centres)) this.setBusinessesCache(data.centres);
       if (Array.isArray(data.jobs)) this.setJobsCache(data.jobs);
+      if (Array.isArray(data.paymentChannels)) this.set('payment_channels', data.paymentChannels);
 
       const syncedAt = new Date().toISOString();
       this.set('last_synced_at', syncedAt);
